@@ -223,6 +223,19 @@ http('POST', "/admin/licenses/$lockId", ['_csrf' => $token, 'customer' => 'Lock 
 [$resp] = grant($lockKey, ['path' => '/srv/elsewhere', 'ips' => ['10.3.3.3']] + $hostB);
 check('only still-selected lock fields are enforced', ($resp['status'] ?? '') === 'ok', json_encode($resp));
 
+// a CLI check (cron, installer) reports the hostname as domain: it must not become the locked domain
+[$cliId, $cliKey] = createLicense(['customer' => 'Cron AG', 'lock' => ['domain', 'path'], 'ttl' => '0']);
+$hostWeb = ['domain' => 'shop.example.com', 'hostname' => 'web9', 'ips' => ['10.4.4.4'], 'macs' => [], 'path' => '/var/www/shop', 'sapi' => 'web'];
+[$resp] = grant($cliKey, ['domain' => 'web9', 'sapi' => 'cli'] + $hostWeb);
+check('CLI check before the first web request is allowed and does not lock', ($resp['status'] ?? '') === 'ok'
+    && ($resp['license']['domains'] ?? null) === [], json_encode($resp));
+[$resp] = grant($cliKey, $hostWeb);
+check('first web request locks to the real domain', ($resp['status'] ?? '') === 'ok'
+    && ($resp['license']['domains'] ?? null) === ['shop.example.com'], json_encode($resp));
+
+[$resp] = grant($cliKey, ['domain' => '', 'sapi' => 'cli'] + $hostWeb);
+check('CLI without a domain passes the domain lock (cron, artisan)', ($resp['status'] ?? '') === 'ok', json_encode($resp));
+
 [$pathId, $pathKey] = createLicense(['customer' => 'Path AG', 'paths' => "/srv/apps/*\n/var/www/shop"]);
 [$resp] = grant($pathKey, ['path' => '/srv/apps/one'] + $hostB);
 check('path restriction: /srv/apps/* allows /srv/apps/one', ($resp['status'] ?? '') === 'ok', json_encode($resp));

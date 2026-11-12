@@ -51,8 +51,11 @@ final class Api
             } elseif (($reason = Loader::checkRestrictions($resp['license'], $host)) !== null) {
                 $resp['status'] = $reason === 'expired' ? 'expired' : 'not_authorized';
             } elseif ($lic['lock_fields']) {
-                // lock to the first installation that activates the license
-                if ($lic['locked_at'] === null) {
+                // Lock to the first installation that activates the license. A CLI check (cron job,
+                // installer, artisan) has no request and reports the machine's hostname as domain:
+                // it must not become the locked domain - the first web request locks instead.
+                $cliDomain = $host['sapi'] === 'cli' && in_array('domain', $lic['lock_fields'], true);
+                if ($lic['locked_at'] === null && !$cliDomain) {
                     $this->store->lockLicense($lic['id'], $lic['lock_fields'], $host);
                     $lic = $this->store->licenseByKey($key);   // re-read: a concurrent activation may have won
                 }
@@ -124,7 +127,9 @@ final class Api
     public static function lockMismatch(array $l, array $host): ?string
     {
         $lock = self::activeLock($l);
-        if ($lock['domain'] !== null && strcasecmp($lock['domain'], $host['domain']) !== 0) {
+        // CLI runs without a configured domain (loader 1.3+) have none to compare
+        $noDomain = ($host['sapi'] ?? 'web') === 'cli' && $host['domain'] === '';
+        if ($lock['domain'] !== null && !$noDomain && strcasecmp($lock['domain'], $host['domain']) !== 0) {
             return 'domain';
         }
         if ($lock['ips'] && !array_intersect($lock['ips'], $host['ips'])) {
@@ -153,6 +158,7 @@ final class Api
             'ips' => array_slice($strings($h['ips'] ?? []), 0, 32),
             'macs' => array_slice($strings($h['macs'] ?? []), 0, 64),
             'path' => is_string($h['path'] ?? null) ? substr($h['path'], 0, 1024) : '',
+            'sapi' => ($h['sapi'] ?? null) === 'cli' ? 'cli' : 'web',   // loaders before 1.2.1 do not report it
         ];
     }
 }

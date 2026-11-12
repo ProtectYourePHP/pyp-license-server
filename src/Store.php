@@ -308,6 +308,9 @@ final class Store
     /** What can be locked to the first activation. */
     public const LOCK_FIELDS = ['domain', 'ip', 'mac', 'path'];
 
+    /** Preselected for new licenses: IPs and MACs change with containers, failover and cloud moves. */
+    public const DEFAULT_LOCK = ['domain', 'path'];
+
     private const LICENSE_COLUMNS = ['customer', 'email', 'type', 'expires_at', 'support_until', 'updates_until',
         'domains', 'ips', 'macs', 'paths', 'lock_fields', 'ttl', 'message', 'note'];
 
@@ -465,6 +468,9 @@ final class Store
         $this->db->prepare('INSERT INTO rate (bucket, win, n) VALUES (?, ?, 1)
                             ON CONFLICT(bucket) DO UPDATE SET n = CASE WHEN win = excluded.win THEN n + 1 ELSE 1 END, win = excluded.win')
             ->execute([$bucket, $win]);
+        if (random_int(1, 500) === 1) {   // forget counters of past windows (one row per client address otherwise)
+            $this->db->prepare('DELETE FROM rate WHERE bucket LIKE ? AND win < ?')->execute([strstr($bucket, ':', true) . ':%', $win]);
+        }
         $s = $this->db->prepare('SELECT n FROM rate WHERE bucket = ?');
         $s->execute([$bucket]);
         return (int)$s->fetchColumn();

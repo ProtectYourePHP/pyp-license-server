@@ -265,7 +265,7 @@ final class App
             }
             View::render('license_form', $v + ['title' => 'New license', 'nav' => 'licenses', 'license' => null, 'projects' => $projects,
                 'types' => $this->store->types(), 'error' => null,
-                'input' => ['project' => (string)($_GET['project'] ?? ''), 'ttl' => 3600, 'lock' => Store::LOCK_FIELDS]]);
+                'input' => ['project' => (string)($_GET['project'] ?? ''), 'ttl' => 3600, 'lock' => Store::DEFAULT_LOCK]]);
             return;
         }
         if (preg_match('#^/admin/licenses/(lic_[0-9a-f]{12})(?:/(revoke|restore|delete|reset-activation))?$#', $path, $m)) {
