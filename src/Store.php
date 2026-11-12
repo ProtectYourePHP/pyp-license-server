@@ -175,6 +175,10 @@ final class Store
             $q = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], (string)$f['q']) . '%';
             array_push($args, $q, $q, $q, $q, $q, $q);
         }
+        if (($f['type'] ?? '') !== '') {
+            $where[] = 'l.type = ?';
+            $args[] = (string)$f['type'];
+        }
         $status = (string)($f['status'] ?? '');
         if ($status === 'active') {
             $where[] = 'l.revoked = 0 AND (l.expires_at IS NULL OR l.expires_at > ?)';
@@ -210,10 +214,16 @@ final class Store
         return $r ? $this->decodeLicense($r) : null;
     }
 
+    /** Distinct license types in use (for suggestions and filters). */
+    public function types(): array
+    {
+        return $this->db->query("SELECT DISTINCT type FROM licenses WHERE type <> '' ORDER BY type COLLATE NOCASE")->fetchAll(\PDO::FETCH_COLUMN);
+    }
+
     private function decodeLicense(array $r): array
     {
-        foreach (['domains', 'ips', 'macs'] as $k) {
-            $r[$k] = json_decode((string)$r[$k], true) ?: [];
+        foreach (['domains', 'ips', 'macs', 'paths', 'lock_fields', 'locked_ips', 'locked_macs'] as $k) {
+            $r[$k] = json_decode((string)($r[$k] ?? '[]'), true) ?: [];
         }
         $r['revoked'] = (bool)$r['revoked'];
         $r['ttl'] = (int)$r['ttl'];
@@ -248,14 +258,31 @@ final class Store
                 throw new \InvalidArgumentException("Invalid MAC address: $m");
             }
         }
-        $expires = trim((string)($in['expires'] ?? ''));
-        if ($expires !== '') {
-            $d = \DateTimeImmutable::createFromFormat('!Y-m-d', $expires, new \DateTimeZone('UTC'));
-            if (!$d || $d->format('Y-m-d') !== $expires) {
-                throw new \InvalidArgumentException('Please enter the expiry date as YYYY-MM-DD.');
+        $paths = array_map(static fn($p) => rtrim(str_replace('\\', '/', $p), '/') ?: '/', $list($in['paths'] ?? ''));
+        foreach ($paths as $p) {
+            if (!preg_match('#^(/|[A-Za-z]:/)[^\x00-\x1f*]*(/\*)?$#', $p)) {
+                throw new \InvalidArgumentException("Invalid path: $p (absolute path, optionally ending in /*)");
             }
-            $expires = $d->format('Y-m-d') . 'T23:59:59Z';
         }
+        $date = static function (string $field, string $label) use ($in): ?string {
+            $v = trim((string)($in[$field] ?? ''));
+            if ($v === '') {
+                return null;
+            }
+            $d = \DateTimeImmutable::createFromFormat('!Y-m-d', $v, new \DateTimeZone('UTC'));
+            if (!$d || $d->format('Y-m-d') !== $v) {
+                throw new \InvalidArgumentException("Please enter the $label as YYYY-MM-DD.");
+            }
+            return $d->format('Y-m-d') . 'T23:59:59Z';
+        };
+        $expires = $date('expires', 'expiry date') ?? '';
+        $supportUntil = $date('support_until', 'end of support');
+        $updatesUntil = $date('updates_until', 'end of updates');
+        $type = trim((string)($in['type'] ?? ''));
+        if (mb_strlen($type) > 50) {
+            throw new \InvalidArgumentException('The type can have at most 50 characters.');
+        }
+        $lock = array_values(array_intersect(self::LOCK_FIELDS, (array)($in['lock'] ?? [])));
         $ttl = (int)($in['ttl'] ?? 3600);
         if ($ttl < 0 || $ttl > 604800) {
             throw new \InvalidArgumentException('The cache time must be between 0 and 604800 seconds.');
@@ -271,10 +298,26 @@ final class Store
             throw new \InvalidArgumentException('Customer (200), message (500) or note (2000 characters) is too long.');
         }
         return [
-            'customer' => $customer, 'email' => $email, 'expires_at' => $expires === '' ? null : $expires,
-            'domains' => $domains, 'ips' => $ips, 'macs' => $macs, 'ttl' => $ttl,
+            'customer' => $customer, 'email' => $email, 'type' => $type, 'expires_at' => $expires === '' ? null : $expires,
+            'support_until' => $supportUntil, 'updates_until' => $updatesUntil,
+            'domains' => $domains, 'ips' => $ips, 'macs' => $macs, 'paths' => $paths, 'lock_fields' => $lock, 'ttl' => $ttl,
             'message' => $message === '' ? null : $message, 'note' => $note,
         ];
+    }
+
+    /** What can be locked to the first activation. */
+    public const LOCK_FIELDS = ['domain', 'ip', 'mac', 'path'];
+
+    private const LICENSE_COLUMNS = ['customer', 'email', 'type', 'expires_at', 'support_until', 'updates_until',
+        'domains', 'ips', 'macs', 'paths', 'lock_fields', 'ttl', 'message', 'note'];
+
+    private static function licenseValues(array $d): array
+    {
+        $values = [];
+        foreach (self::LICENSE_COLUMNS as $c) {
+            $values[] = is_array($d[$c]) ? json_encode(array_values($d[$c])) : $d[$c];
+        }
+        return $values;
     }
 
     public function createLicense(string $projectId, array $d): string
@@ -284,18 +327,38 @@ final class Store
         }
         $id = 'lic_' . bin2hex(random_bytes(6));
         $now = self::now();
-        $this->db->prepare('INSERT INTO licenses (id, license_key, project_id, customer, email, expires_at, domains, ips, macs, ttl, message, note, created_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-            ->execute([$id, self::generateKey(), $projectId, $d['customer'], $d['email'], $d['expires_at'],
-                json_encode($d['domains']), json_encode($d['ips']), json_encode($d['macs']), $d['ttl'], $d['message'], $d['note'], $now, $now]);
+        $cols = implode(', ', self::LICENSE_COLUMNS);
+        $marks = implode(', ', array_fill(0, count(self::LICENSE_COLUMNS), '?'));
+        $this->db->prepare("INSERT INTO licenses (id, license_key, project_id, $cols, created_at, updated_at) VALUES (?, ?, ?, $marks, ?, ?)")
+            ->execute(array_merge([$id, self::generateKey(), $projectId], self::licenseValues($d), [$now, $now]));
         return $id;
     }
 
     public function updateLicense(string $id, array $d): void
     {
-        $this->db->prepare('UPDATE licenses SET customer = ?, email = ?, expires_at = ?, domains = ?, ips = ?, macs = ?, ttl = ?, message = ?, note = ?, updated_at = ? WHERE id = ?')
-            ->execute([$d['customer'], $d['email'], $d['expires_at'], json_encode($d['domains']), json_encode($d['ips']),
-                json_encode($d['macs']), $d['ttl'], $d['message'], $d['note'], self::now(), $id]);
+        $set = implode(', ', array_map(static fn($c) => "$c = ?", self::LICENSE_COLUMNS));
+        $this->db->prepare("UPDATE licenses SET $set, updated_at = ? WHERE id = ?")
+            ->execute(array_merge(self::licenseValues($d), [self::now(), $id]));
+    }
+
+    /**
+     * Lock the license to the installation of its first successful activation.
+     * Only the first caller wins (conditional update), concurrent activations re-read the winner.
+     */
+    public function lockLicense(string $id, array $fields, array $host): void
+    {
+        $domain = in_array('domain', $fields, true) && $host['domain'] !== '' ? $host['domain'] : null;
+        $ips = in_array('ip', $fields, true) ? $host['ips'] : [];
+        $macs = in_array('mac', $fields, true) ? array_map('strtolower', $host['macs']) : [];
+        $path = in_array('path', $fields, true) && $host['path'] !== '' ? $host['path'] : null;
+        $this->db->prepare('UPDATE licenses SET locked_at = ?, locked_domain = ?, locked_ips = ?, locked_macs = ?, locked_path = ? WHERE id = ? AND locked_at IS NULL')
+            ->execute([self::now(), $domain, json_encode(array_values($ips)), json_encode(array_values($macs)), $path, $id]);
+    }
+
+    public function resetLock(string $id): void
+    {
+        $this->db->prepare("UPDATE licenses SET locked_at = NULL, locked_domain = NULL, locked_ips = '[]', locked_macs = '[]', locked_path = NULL, updated_at = ? WHERE id = ?")
+            ->execute([self::now(), $id]);
     }
 
     public function setRevoked(string $id, bool $revoked): void
@@ -334,9 +397,10 @@ final class Store
 
     public function logCheck(array $c): void
     {
-        $this->db->prepare('INSERT INTO checks (at, project_id, license_id, status, domain, ips, remote_addr, php, loader) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        $this->db->prepare('INSERT INTO checks (at, project_id, license_id, status, domain, ips, path, remote_addr, php, loader) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
             ->execute([self::now(), $c['project_id'], $c['license_id'], $c['status'], mb_substr((string)$c['domain'], 0, 253),
-                json_encode(array_slice((array)$c['ips'], 0, 8)), $c['remote_addr'], mb_substr((string)$c['php'], 0, 32), mb_substr((string)$c['loader'], 0, 32)]);
+                json_encode(array_slice((array)$c['ips'], 0, 8)), mb_substr((string)($c['path'] ?? ''), 0, 1024),
+                $c['remote_addr'], mb_substr((string)$c['php'], 0, 32), mb_substr((string)$c['loader'], 0, 32)]);
         if (random_int(1, 200) === 1) {
             $this->db->prepare('DELETE FROM checks WHERE at < ?')->execute([gmdate('Y-m-d\TH:i:s\Z', time() - 90 * 86400)]);
         }
@@ -360,6 +424,21 @@ final class Store
         return $s->fetchAll();
     }
 
+    /** Active licenses whose license, support or update period ends within $days days. */
+    public function upcoming(int $days = 30): array
+    {
+        $now = self::now();
+        $until = gmdate('Y-m-d\TH:i:s\Z', time() + $days * 86400);
+        $s = $this->db->prepare(
+            'SELECT l.*, p.name AS project_name FROM licenses l JOIN projects p ON p.id = l.project_id
+             WHERE l.revoked = 0 AND ((l.expires_at > ? AND l.expires_at <= ?) OR (l.support_until > ? AND l.support_until <= ?)
+                                   OR (l.updates_until > ? AND l.updates_until <= ?))
+             ORDER BY MIN(COALESCE(l.expires_at, \'9999\'), COALESCE(l.support_until, \'9999\'), COALESCE(l.updates_until, \'9999\')) LIMIT 10'
+        );
+        $s->execute([$now, $until, $now, $until, $now, $until]);
+        return array_map([$this, 'decodeLicense'], $s->fetchAll());
+    }
+
     public function stats(): array
     {
         $now = self::now();
@@ -373,6 +452,7 @@ final class Store
             'projects' => $one('SELECT COUNT(*) FROM projects'),
             'active' => $one('SELECT COUNT(*) FROM licenses WHERE revoked = 0 AND (expires_at IS NULL OR expires_at > ?)', [$now]),
             'expiring' => $one('SELECT COUNT(*) FROM licenses WHERE revoked = 0 AND expires_at > ? AND expires_at <= ?', [$now, gmdate('Y-m-d\TH:i:s\Z', time() + 30 * 86400)]),
+            'activated' => $one('SELECT COUNT(*) FROM licenses WHERE locked_at IS NOT NULL AND revoked = 0'),
             'checks24' => $one('SELECT COUNT(*) FROM checks WHERE at >= ?', [$since]),
             'denied24' => $one("SELECT COUNT(*) FROM checks WHERE at >= ? AND status <> 'ok'", [$since]),
         ];

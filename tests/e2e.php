@@ -124,7 +124,7 @@ function createLicense(array $fields): array
         return ['', '', $r];
     }
     $page = http('GET', '/admin/licenses/' . $m[1]);
-    preg_match('/class="key">([A-Z0-9-]+)</', $page['body'], $k);
+    preg_match('/class="keybox">([A-Z0-9-]+)</', $page['body'], $k);
     return [$m[1], $k[1] ?? '', $page];
 }
 
@@ -180,7 +180,68 @@ http('POST', "/admin/licenses/$licId/restore", ['_csrf' => $token]);
 check('restored -> ok again', ($resp['status'] ?? '') === 'ok');
 
 $r = http('GET', '/admin/checks');
-check('activity log lists the checks', substr_count($r['body'], 'badge ok') >= 2 && strpos($r['body'], 'badge revoked') !== false);
+check('activity log lists the checks', substr_count($r['body'], '<span class="pill green"><span class="dot"></span>Ok') >= 2
+    && strpos($r['body'], 'Revoked</span>') !== false, substr($r['body'], 0, 0));
+
+echo "activation lock, paths, periods, type\n";
+$hostA = ['domain' => 'a.example.com', 'hostname' => 'web1', 'ips' => ['10.1.1.1'], 'macs' => ['aa:bb:cc:dd:ee:01'], 'path' => '/var/www/a/httpdocs'];
+[$lockId, $lockKey] = createLicense(['customer' => 'Lock GmbH', 'type' => 'premium', 'lock' => ['domain', 'ip', 'mac', 'path'],
+    'support_until' => '2027-03-31', 'updates_until' => '2027-06-30', 'ttl' => '0']);
+$r = http('GET', "/admin/licenses/$lockId");
+check('new license shows "not activated yet"', strpos($r['body'], 'Not activated yet') !== false);
+[$resp] = grant($lockKey, $hostA);
+check('first activation succeeds and locks the installation', ($resp['status'] ?? '') === 'ok'
+    && ($resp['license']['domains'] ?? null) === ['a.example.com'] && ($resp['license']['paths'] ?? null) === ['/var/www/a/httpdocs']
+    && ($resp['license']['ips'] ?? null) === ['10.1.1.1'] && ($resp['license']['macs'] ?? null) === ['aa:bb:cc:dd:ee:01'], json_encode($resp));
+check('license sends type, support and update period', ($resp['license']['type'] ?? '') === 'premium'
+    && ($resp['license']['support_until'] ?? '') === '2027-03-31T23:59:59Z' && ($resp['license']['updates_until'] ?? '') === '2027-06-30T23:59:59Z');
+check('locked response is signed', signed($resp, $project['sign_public']));
+[$resp] = grant($lockKey, $hostA);
+check('same installation keeps working', ($resp['status'] ?? '') === 'ok');
+[$resp] = grant($lockKey, ['domain' => 'b.example.com'] + $hostA);
+check('other domain refused with a clear message', ($resp['status'] ?? '') === 'not_authorized' && strpos((string)$resp['message'], 'already activated') !== false, json_encode($resp));
+[$resp] = grant($lockKey, ['path' => '/var/www/copy/httpdocs'] + $hostA);
+check('copy in another path refused', ($resp['status'] ?? '') === 'not_authorized');
+[$resp] = grant($lockKey, ['ips' => ['10.9.9.9']] + $hostA);
+check('other server IP refused', ($resp['status'] ?? '') === 'not_authorized');
+[$resp] = grant($lockKey, ['macs' => ['aa:bb:cc:dd:ee:99']] + $hostA);
+check('other MAC refused', ($resp['status'] ?? '') === 'not_authorized');
+$r = http('GET', "/admin/licenses/$lockId");
+check('admin shows the locked installation', strpos($r['body'], 'a.example.com') !== false && strpos($r['body'], '/var/www/a/httpdocs') !== false
+    && strpos($r['body'], 'Reset activation') !== false);
+http('POST', "/admin/licenses/$lockId/reset-activation", ['_csrf' => $token]);
+$hostB = ['domain' => 'b.example.com', 'hostname' => 'web2', 'ips' => ['10.2.2.2'], 'macs' => [], 'path' => '/srv/b'];
+[$resp] = grant($lockKey, $hostB);
+check('after reset the next installation activates (no MAC reported -> MAC not locked)', ($resp['status'] ?? '') === 'ok'
+    && ($resp['license']['domains'] ?? null) === ['b.example.com'] && ($resp['license']['macs'] ?? null) === [], json_encode($resp));
+[$resp] = grant($lockKey, $hostA);
+check('previous installation is refused after the move', ($resp['status'] ?? '') === 'not_authorized');
+
+// unchecking a lock field stops enforcing it
+$edit = http('GET', "/admin/licenses/$lockId");
+http('POST', "/admin/licenses/$lockId", ['_csrf' => $token, 'customer' => 'Lock GmbH', 'type' => 'premium', 'lock' => ['domain'], 'ttl' => '0']);
+[$resp] = grant($lockKey, ['path' => '/srv/elsewhere', 'ips' => ['10.3.3.3']] + $hostB);
+check('only still-selected lock fields are enforced', ($resp['status'] ?? '') === 'ok', json_encode($resp));
+
+[$pathId, $pathKey] = createLicense(['customer' => 'Path AG', 'paths' => "/srv/apps/*\n/var/www/shop"]);
+[$resp] = grant($pathKey, ['path' => '/srv/apps/one'] + $hostB);
+check('path restriction: /srv/apps/* allows /srv/apps/one', ($resp['status'] ?? '') === 'ok', json_encode($resp));
+[$resp] = grant($pathKey, ['path' => '/srv/other'] + $hostB);
+check('path restriction refuses other paths', ($resp['status'] ?? '') === 'not_authorized');
+[$resp] = grant($pathKey, array_diff_key($hostB, ['path' => 1]));
+check('path restriction refuses loaders that report no path', ($resp['status'] ?? '') === 'not_authorized');
+$r = http('POST', '/admin/licenses', ['_csrf' => $token, 'project' => $projectId, 'paths' => 'relative/path']);
+check('relative paths are rejected', $r['code'] === 422 && strpos($r['body'], 'Invalid path') !== false);
+
+$r = http('GET', '/admin/licenses?type=premium');
+check('licenses can be filtered by type', strpos($r['body'], 'Lock GmbH') !== false && strpos($r['body'], 'Path AG') === false);
+foreach (['/admin', '/admin/licenses', '/admin/licenses/new', "/admin/licenses/$lockId", '/admin/projects', "/admin/projects/$projectId", '/admin/checks', '/admin/account'] as $page) {
+    $r = http('GET', $page);
+    if ($r['code'] !== 200 || strpos($r['body'], 'class="side"') === false) {
+        check("page $page renders with the sidebar", false, $r['code'] . ' ' . substr(strip_tags($r['body']), 0, 300));
+    }
+}
+check('all admin pages render with the sidebar', true);
 
 // ---------------------------------------------------------------- real encoder interop
 $main = getenv('PYP_MAIN') ?: dirname($root) . '/ProtectYourePHP';

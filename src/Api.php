@@ -23,7 +23,7 @@ final class Api
         $host = self::sanitizeHost($req['host'] ?? null);
         $log = [
             'project_id' => $projectId, 'license_id' => null, 'status' => 'invalid', 'domain' => $host['domain'],
-            'ips' => $host['ips'], 'remote_addr' => $remoteAddr,
+            'ips' => $host['ips'], 'path' => $host['path'], 'remote_addr' => $remoteAddr,
             'php' => is_string($req['php'] ?? null) ? $req['php'] : '', 'loader' => is_string($req['loader'] ?? null) ? $req['loader'] : '',
         ];
 
@@ -45,17 +45,23 @@ final class Api
         } else {
             $log['license_id'] = $lic['id'];
             $resp['message'] = $lic['message'];
-            $resp['license'] = [
-                'id' => $lic['id'],
-                'expires_at' => $lic['expires_at'],
-                'domains' => $lic['domains'],
-                'ips' => $lic['ips'],
-                'macs' => $lic['macs'],
-            ];
+            $resp['license'] = self::licenseView($lic, false);   // configured restrictions first
             if ($lic['revoked']) {
                 $resp['status'] = 'revoked';
             } elseif (($reason = Loader::checkRestrictions($resp['license'], $host)) !== null) {
                 $resp['status'] = $reason === 'expired' ? 'expired' : 'not_authorized';
+            } elseif ($lic['lock_fields']) {
+                // lock to the first installation that activates the license
+                if ($lic['locked_at'] === null) {
+                    $this->store->lockLicense($lic['id'], $lic['lock_fields'], $host);
+                    $lic = $this->store->licenseByKey($key);   // re-read: a concurrent activation may have won
+                }
+                $resp['license'] = self::licenseView($lic);
+                if (self::lockMismatch($lic, $host) !== null) {
+                    $resp['status'] = 'not_authorized';
+                    $resp['message'] = $lic['message']
+                        ?? 'This license is already activated on another installation. Ask your vendor to reset the activation.';
+                }
             }
         }
 
@@ -81,6 +87,63 @@ final class Api
         return $resp;
     }
 
+    /**
+     * The license as sent to the loader. Once activated, the locked values replace the configured
+     * lists, so the loader's local re-check enforces the lock too.
+     */
+    private static function licenseView(array $l, bool $withLock = true): array
+    {
+        $empty = static fn($v) => $v === null || $v === '' ? null : $v;
+        $lock = $withLock ? self::activeLock($l) : ['domain' => null, 'ips' => [], 'macs' => [], 'path' => null];
+        return [
+            'id' => $l['id'],
+            'type' => $empty($l['type']),
+            'expires_at' => $l['expires_at'],
+            'support_until' => $l['support_until'],
+            'updates_until' => $l['updates_until'],
+            'domains' => $lock['domain'] !== null ? [$lock['domain']] : $l['domains'],
+            'ips' => $lock['ips'] ?: $l['ips'],
+            'macs' => $lock['macs'] ?: $l['macs'],
+            'paths' => $lock['path'] !== null ? [$lock['path']] : $l['paths'],
+        ];
+    }
+
+    /** Locked values that are still enforced (the field is still selected for locking). */
+    public static function activeLock(array $l): array
+    {
+        $on = static fn(string $f): bool => $l['locked_at'] !== null && in_array($f, $l['lock_fields'], true);
+        return [
+            'domain' => $on('domain') ? $l['locked_domain'] : null,
+            'ips' => $on('ip') ? $l['locked_ips'] : [],
+            'macs' => $on('mac') ? $l['locked_macs'] : [],
+            'path' => $on('path') ? $l['locked_path'] : null,
+        ];
+    }
+
+    /** @return string|null which locked value does not match (domain|ip|mac|path) */
+    public static function lockMismatch(array $l, array $host): ?string
+    {
+        $lock = self::activeLock($l);
+        if ($lock['domain'] !== null && strcasecmp($lock['domain'], $host['domain']) !== 0) {
+            return 'domain';
+        }
+        if ($lock['ips'] && !array_intersect($lock['ips'], $host['ips'])) {
+            return 'ip';
+        }
+        if ($lock['macs'] && !array_intersect($lock['macs'], array_map('strtolower', $host['macs']))) {
+            return 'mac';
+        }
+        if ($lock['path'] !== null) {
+            $a = Loader::normalizePath($lock['path']);
+            $b = Loader::normalizePath($host['path']);
+            $same = preg_match('#^[a-z]:/#i', $a) ? strcasecmp($a, $b) === 0 : $a === $b;
+            if (!$same) {
+                return 'path';
+            }
+        }
+        return null;
+    }
+
     private static function sanitizeHost(mixed $h): array
     {
         $h = is_array($h) ? $h : [];
@@ -89,6 +152,7 @@ final class Api
             'domain' => is_string($h['domain'] ?? null) ? strtolower(substr($h['domain'], 0, 253)) : '',
             'ips' => array_slice($strings($h['ips'] ?? []), 0, 32),
             'macs' => array_slice($strings($h['macs'] ?? []), 0, 64),
+            'path' => is_string($h['path'] ?? null) ? substr($h['path'], 0, 1024) : '',
         ];
     }
 }

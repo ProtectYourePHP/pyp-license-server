@@ -60,6 +60,20 @@ final class Db
             'CREATE INDEX checks_license ON checks(license_id)',
             'CREATE TABLE rate (bucket TEXT PRIMARY KEY, win INTEGER NOT NULL, n INTEGER NOT NULL)',
         ],
+        // license type, support/update periods, path restriction, lock to the first activation
+        2 => [
+            "ALTER TABLE licenses ADD COLUMN type TEXT NOT NULL DEFAULT ''",
+            'ALTER TABLE licenses ADD COLUMN support_until TEXT',
+            'ALTER TABLE licenses ADD COLUMN updates_until TEXT',
+            "ALTER TABLE licenses ADD COLUMN paths TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE licenses ADD COLUMN lock_fields TEXT NOT NULL DEFAULT '[]'",
+            'ALTER TABLE licenses ADD COLUMN locked_at TEXT',
+            'ALTER TABLE licenses ADD COLUMN locked_domain TEXT',
+            "ALTER TABLE licenses ADD COLUMN locked_ips TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE licenses ADD COLUMN locked_macs TEXT NOT NULL DEFAULT '[]'",
+            'ALTER TABLE licenses ADD COLUMN locked_path TEXT',
+            'ALTER TABLE checks ADD COLUMN path TEXT',
+        ],
     ];
 
     public static function pdo(): \PDO

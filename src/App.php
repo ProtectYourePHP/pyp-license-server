@@ -132,7 +132,7 @@ final class App
                 }
             }
         }
-        View::render('setup', ['title' => 'Set up', 'error' => $error, 'email' => (string)($_POST['email'] ?? ''), 'tokenFile' => Config::dataDir() . '/setup-token.txt'], $error ? 422 : 200, false);
+        View::render('setup', ['title' => 'Set up', 'error' => $error, 'email' => (string)($_POST['email'] ?? ''), 'tokenFile' => Config::dataDir() . '/setup-token.txt'], $error ? 422 : 200);
     }
 
     private function login(string $method): void
@@ -161,7 +161,7 @@ final class App
                 $error = 'E-mail or password is wrong.';
             }
         }
-        View::render('login', ['title' => 'Sign in', 'error' => $error, 'email' => $email], $error ? 401 : 200, false);
+        View::render('login', ['title' => 'Sign in', 'error' => $error, 'email' => $email], $error ? 401 : 200);
     }
 
     // ================================================================ admin
@@ -179,7 +179,7 @@ final class App
         if ($path === '/admin' && $method === 'GET') {
             View::render('dashboard', $v + [
                 'title' => 'Dashboard', 'nav' => 'dashboard', 'stats' => $this->store->stats(),
-                'checks' => $this->store->checks(15), 'projects' => $this->store->projects(),
+                'checks' => $this->store->checks(8), 'projects' => $this->store->projects(), 'upcoming' => $this->store->upcoming(),
             ]);
             return;
         }
@@ -250,8 +250,10 @@ final class App
                 $this->saveLicense(null, $v);
                 return;
             }
-            $f = ['project' => (string)($_GET['project'] ?? ''), 'q' => trim((string)($_GET['q'] ?? '')), 'status' => (string)($_GET['status'] ?? '')];
-            View::render('licenses', $v + ['title' => 'Licenses', 'nav' => 'licenses', 'licenses' => $this->store->licenses($f), 'filter' => $f, 'projects' => $this->store->projects()]);
+            $f = ['project' => (string)($_GET['project'] ?? ''), 'q' => trim((string)($_GET['q'] ?? '')),
+                'status' => (string)($_GET['status'] ?? ''), 'type' => (string)($_GET['type'] ?? '')];
+            View::render('licenses', $v + ['title' => 'Licenses', 'nav' => 'licenses', 'licenses' => $this->store->licenses($f),
+                'filter' => $f, 'projects' => $this->store->projects(), 'types' => $this->store->types()]);
             return;
         }
         if ($path === '/admin/licenses/new' && $method === 'GET') {
@@ -262,10 +264,11 @@ final class App
                 return;
             }
             View::render('license_form', $v + ['title' => 'New license', 'nav' => 'licenses', 'license' => null, 'projects' => $projects,
-                'input' => ['project' => (string)($_GET['project'] ?? ''), 'ttl' => 3600], 'error' => null]);
+                'types' => $this->store->types(), 'error' => null,
+                'input' => ['project' => (string)($_GET['project'] ?? ''), 'ttl' => 3600, 'lock' => Store::LOCK_FIELDS]]);
             return;
         }
-        if (preg_match('#^/admin/licenses/(lic_[0-9a-f]{12})(?:/(revoke|restore|delete))?$#', $path, $m)) {
+        if (preg_match('#^/admin/licenses/(lic_[0-9a-f]{12})(?:/(revoke|restore|delete|reset-activation))?$#', $path, $m)) {
             $license = $this->store->license($m[1]);
             if (!$license) {
                 View::render('error', $v + ['title' => 'Not found', 'message' => 'Unknown license.'], 404);
@@ -277,6 +280,12 @@ final class App
                     $this->store->deleteLicense($license['id']);
                     Http::flash('License deleted.');
                     Http::redirect('/admin/licenses');
+                    return;
+                }
+                if ($m[2] === 'reset-activation') {
+                    $this->store->resetLock($license['id']);
+                    Http::flash('Activation reset. The next installation that checks this license will be locked to it.');
+                    Http::redirect($url);
                     return;
                 }
                 $this->store->setRevoked($license['id'], $m[2] === 'revoke');
@@ -291,7 +300,7 @@ final class App
                 return;
             }
             View::render('license', $v + ['title' => $license['customer'] !== '' ? $license['customer'] : $license['id'], 'nav' => 'licenses',
-                'license' => $license, 'checks' => $this->store->checks(50, $license['id']),
+                'license' => $license, 'checks' => $this->store->checks(50, $license['id']), 'types' => $this->store->types(),
                 'input' => self::licenseToInput($license), 'projects' => $this->store->projects(), 'error' => null]);
             return;
         }
@@ -344,7 +353,8 @@ final class App
             }
             Http::redirect('/admin/licenses/' . $id);
         } catch (\InvalidArgumentException $e) {
-            $common = $v + ['nav' => 'licenses', 'projects' => $this->store->projects(), 'input' => $_POST, 'error' => $e->getMessage()];
+            $common = $v + ['nav' => 'licenses', 'projects' => $this->store->projects(), 'types' => $this->store->types(),
+                'input' => $_POST + ['lock' => []], 'error' => $e->getMessage()];
             if ($license === null) {
                 View::render('license_form', $common + ['title' => 'New license', 'license' => null], 422);
             } else {
@@ -355,10 +365,12 @@ final class App
 
     private static function licenseToInput(array $l): array
     {
+        $day = static fn(?string $iso): string => $iso ? substr($iso, 0, 10) : '';
         return [
-            'project' => $l['project_id'], 'customer' => $l['customer'], 'email' => $l['email'],
-            'expires' => $l['expires_at'] ? substr($l['expires_at'], 0, 10) : '',
+            'project' => $l['project_id'], 'customer' => $l['customer'], 'email' => $l['email'], 'type' => $l['type'],
+            'expires' => $day($l['expires_at']), 'support_until' => $day($l['support_until']), 'updates_until' => $day($l['updates_until']),
             'domains' => implode("\n", $l['domains']), 'ips' => implode("\n", $l['ips']), 'macs' => implode("\n", $l['macs']),
+            'paths' => implode("\n", $l['paths']), 'lock' => $l['lock_fields'],
             'ttl' => $l['ttl'], 'message' => (string)$l['message'], 'note' => $l['note'],
         ];
     }
