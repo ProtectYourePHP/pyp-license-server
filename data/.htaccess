@@ -1,0 +1,2 @@
+# The data directory holds the database and keys. It must never be web accessible.
+Require all denied

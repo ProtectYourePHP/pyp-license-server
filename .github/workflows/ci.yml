@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.1', '8.2', '8.3', '8.4', '8.5']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the PYP main repository (interop test)
+        uses: actions/checkout@v4
+        continue-on-error: true   # needs read access while the repository is private
+        with:
+          repository: ProtectYourePHP/ProtectYourePHP
+          path: pyp-main
+          token: ${{ secrets.PYP_MAIN_TOKEN || github.token }}
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: sodium, pdo_sqlite, curl, mbstring
+          coverage: none
+      - name: Lint
+        run: for f in $(find src templates public tests -name '*.php') bin/pyp-server; do php -l "$f" >/dev/null || exit 1; done
+      - name: lib/pyp-loader.php is an unmodified copy of the main repository
+        if: hashFiles('pyp-main/loader/pyp-loader.php') != ''
+        run: cmp lib/pyp-loader.php pyp-main/loader/pyp-loader.php
+      - name: End-to-end tests
+        run: |
+          if [ -f pyp-main/bin/pyp ]; then export PYP_MAIN="$PWD/pyp-main"; fi
+          php tests/e2e.php
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and smoke test the image
+        run: |
+          docker build -t pyp-license-server .
+          docker run -d --name pyp -p 8080:80 pyp-license-server
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8080/api/v1/health && break; sleep 1; done
+          curl -fs http://127.0.0.1:8080/api/v1/health | grep -q '"ok":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/admin)" = 200
+          docker exec pyp test -s /var/www/app/data/setup-token.txt

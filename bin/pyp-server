@@ -1,0 +1,89 @@
+#!/usr/bin/env php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/../src/bootstrap.php';
+
+use PypServer\Config;
+use PypServer\Db;
+use PypServer\Store;
+
+$usage = <<<TXT
+PYP License Server - maintenance CLI
+
+  pyp-server init                      create database + app key, print the setup token
+  pyp-server user:create EMAIL         create an admin (password from env PYP_PASSWORD or prompt)
+  pyp-server user:password EMAIL       set a new password (env PYP_PASSWORD or prompt)
+  pyp-server project:create NAME       create a project
+  pyp-server project:import FILE       import a pyp.project.json
+  pyp-server project:export ID         print the pyp.project.json of a project (contains secrets)
+  pyp-server serve [127.0.0.1:8080]    run the PHP built-in web server
+
+TXT;
+
+function out(string $s): void { fwrite(STDOUT, $s . PHP_EOL); }
+function fail(string $s): never { fwrite(STDERR, "error: $s" . PHP_EOL); exit(1); }
+function password(): string
+{
+    $p = getenv('PYP_PASSWORD');
+    if ($p) {
+        return $p;
+    }
+    fwrite(STDOUT, 'Password (min. 12 characters): ');
+    if (DIRECTORY_SEPARATOR === '/') {
+        @shell_exec('stty -echo');
+    }
+    $p = trim((string)fgets(STDIN));
+    if (DIRECTORY_SEPARATOR === '/') {
+        @shell_exec('stty echo');
+    }
+    fwrite(STDOUT, PHP_EOL);
+    return $p;
+}
+
+$args = array_slice($argv, 1);
+$cmd = array_shift($args) ?? '';
+$store = in_array($cmd, ['', 'help', 'serve'], true) ? null : new Store(Db::pdo());
+
+try {
+    switch ($cmd) {
+        case 'init':
+            Config::appKey();
+            out('Database: ' . Config::dbPath());
+            out($store->userCount() === 0
+                ? 'Open /admin in your browser. Setup token: ' . Config::setupToken()
+                : 'Already set up (' . $store->userCount() . ' admin user(s)).');
+            break;
+        case 'user:create':
+            $store->createUser($args[0] ?? fail('e-mail required'), password());
+            Config::clearSetupToken();
+            out('Admin created.');
+            break;
+        case 'user:password':
+            $u = $store->userByEmail($args[0] ?? fail('e-mail required')) ?? fail('unknown user');
+            $store->setPassword((int)$u['id'], password());
+            out('Password changed.');
+            break;
+        case 'project:create':
+            out($store->createProject($args[0] ?? fail('name required')));
+            break;
+        case 'project:import':
+            $f = $args[0] ?? fail('file required');
+            out($store->importProject((string)@file_get_contents($f)));
+            break;
+        case 'project:export':
+            out(json_encode($store->projectFile($args[0] ?? fail('project id required')) ?? fail('unknown project'), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+            break;
+        case 'serve':
+            $listen = $args[0] ?? '127.0.0.1:8080';
+            out("PYP License Server on http://$listen/admin");
+            passthru(escapeshellarg(PHP_BINARY) . ' -S ' . escapeshellarg($listen) . ' -t ' . escapeshellarg(dirname(__DIR__) . '/public')
+                . ' ' . escapeshellarg(dirname(__DIR__) . '/public/index.php'));
+            break;
+        default:
+            echo $usage;
+            exit($cmd === '' || $cmd === 'help' ? 0 : 1);
+    }
+} catch (\InvalidArgumentException $e) {
+    fail($e->getMessage());
+}

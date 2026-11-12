@@ -1,0 +1,214 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * End-to-end test of the license server:  php tests/e2e.php
+ *
+ * Starts the server on a temporary data directory and drives the admin UI and the license API
+ * over HTTP. With PYP_MAIN=/path/to/ProtectYourePHP (or ../ProtectYourePHP next to this
+ * repository) it also encodes a sample app with the real encoder and runs it against this server.
+ */
+
+require dirname(__DIR__) . '/lib/pyp-loader.php';
+
+use Pyp\Loader;
+
+$root = dirname(__DIR__);
+$tmp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pyp-server-e2e-' . bin2hex(random_bytes(3));
+mkdir($tmp, 0700, true);
+$fails = 0;
+$strict = ['-d', 'error_reporting=-1', '-d', 'display_errors=stderr'];
+
+function check(string $name, bool $ok, string $detail = ''): void
+{
+    global $fails;
+    echo ($ok ? '  ok   ' : '  FAIL ') . $name . ($ok || $detail === '' ? '' : "\n         " . str_replace("\n", "\n         ", $detail)) . "\n";
+    $fails += $ok ? 0 : 1;
+}
+
+// ---------------------------------------------------------------- server
+$port = random_int(20000, 40000);
+$base = "http://127.0.0.1:$port";
+$log = "$tmp/server.log";
+$server = proc_open(
+    array_merge([PHP_BINARY], $strict, ['-d', 'display_errors=1', '-S', "127.0.0.1:$port", '-t', "$root/public", "$root/public/index.php"]),
+    [0 => ['pipe', 'r'], 1 => ['file', $log, 'w'], 2 => ['file', $log, 'a']],
+    $pipes,
+    null,
+    ['PYP_DATA_DIR' => "$tmp/data", 'PYP_ADMIN_EMAIL' => 'admin@example.com', 'PYP_ADMIN_PASSWORD' => 'correct horse battery', 'PYP_RATE_LIMIT' => '0'] + getenv()
+);
+register_shutdown_function(static function () use ($server) {
+    $pid = proc_get_status($server)['pid'];
+    proc_terminate($server);
+    if (PHP_OS_FAMILY === 'Windows') {
+        exec("taskkill /F /T /PID $pid 2>NUL");
+    }
+});
+for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) {
+    usleep(100000);
+}
+
+$jar = [];
+/** @return array{code:int, headers:array<string,string>, body:string} */
+function http(string $method, string $path, $body = null, array $headers = [], bool $useJar = true): array
+{
+    global $base, $jar;
+    $ch = curl_init($base . $path);
+    $h = [];
+    $cookie = $useJar ? implode('; ', array_map(static fn($k, $v) => "$k=$v", array_keys($jar), $jar)) : '';
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20, CURLOPT_CUSTOMREQUEST => $method,
+        CURLOPT_HTTPHEADER => array_merge($headers, $cookie !== '' ? ["Cookie: $cookie"] : []),
+        CURLOPT_HEADERFUNCTION => static function ($ch, $line) use (&$h, $useJar) {
+            global $jar;
+            if (strpos($line, ':') !== false) {
+                [$k, $v] = explode(':', $line, 2);
+                $k = strtolower(trim($k));
+                $h[$k] = trim($v);
+                if ($useJar && $k === 'set-cookie' && preg_match('/^([^=]+)=([^;]*)/', trim($v), $m)) {
+                    $jar[$m[1]] = $m[2];
+                }
+            }
+            return strlen($line);
+        },
+    ]);
+    if ($body !== null) {
+        curl_setopt($ch, CURLOPT_POSTFIELDS, is_array($body) ? http_build_query($body) : $body);
+    }
+    $out = (string)curl_exec($ch);
+    return ['code' => (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE), 'headers' => $h, 'body' => $out];
+}
+
+function csrf(string $html): string
+{
+    return preg_match('/name="_csrf" value="([0-9a-f]{64})"/', $html, $m) ? $m[1] : '';
+}
+
+echo "admin ui\n";
+$r = http('GET', '/admin');
+check('anonymous visitors are sent to the login', $r['code'] === 303 && ($r['headers']['location'] ?? '') === '/admin/login', json_encode($r['headers']));
+$r = http('GET', '/admin/login');
+check('login page has security headers', isset($r['headers']['content-security-policy']) && ($r['headers']['x-frame-options'] ?? '') === 'DENY');
+$token = csrf($r['body']);
+$r = http('POST', '/admin/login', ['_csrf' => $token, 'email' => 'admin@example.com', 'password' => 'wrong password!!']);
+check('wrong password refused', $r['code'] === 401);
+$r = http('POST', '/admin/login', ['email' => 'admin@example.com', 'password' => 'correct horse battery']);
+check('POST without csrf token refused', $r['code'] === 419);
+$r = http('POST', '/admin/login', ['_csrf' => $token, 'email' => 'admin@example.com', 'password' => 'correct horse battery']);
+check('admin from PYP_ADMIN_* can sign in', $r['code'] === 303 && ($r['headers']['location'] ?? '') === '/admin', $r['code'] . $r['body']);
+$r = http('GET', '/admin/setup');
+check('setup is closed once an admin exists', $r['code'] === 303);
+
+$r = http('GET', '/admin/projects');
+$token = csrf($r['body']);
+check('csrf token rotated on login', $token !== '' && strlen($token) === 64);
+$r = http('POST', '/admin/projects', ['_csrf' => $token, 'name' => 'Demo Shop']);
+preg_match('#/admin/projects/(prj_[0-9a-f]{12})$#', $r['headers']['location'] ?? '', $m);
+$projectId = $m[1] ?? '';
+check('project created', $projectId !== '', json_encode($r['headers']));
+
+$r = http('POST', "/admin/projects/$projectId/download", ['_csrf' => $token, 'password' => 'nope']);
+check('project file needs the password', strpos($r['body'], 'secret') === false && $r['code'] === 303);
+$r = http('POST', "/admin/projects/$projectId/download", ['_csrf' => $token, 'password' => 'correct horse battery']);
+$project = json_decode($r['body'], true);
+check('project file downloads (encoder format)', is_array($project) && ($project['project'] ?? '') === $projectId && strlen((string)base64_decode($project['secret'] ?? '')) === 32, substr($r['body'], 0, 200));
+file_put_contents("$tmp/pyp.project.json", $r['body']);
+$db = (string)file_get_contents("$tmp/data/pyp.sqlite");
+check('project secrets are encrypted at rest', $project && strpos($db, $project['secret']) === false && strpos($db, $project['sign_secret']) === false);
+
+function createLicense(array $fields): array
+{
+    global $token, $projectId;
+    $r = http('POST', '/admin/licenses', ['_csrf' => $token, 'project' => $projectId] + $fields);
+    if (!preg_match('#/admin/licenses/(lic_[0-9a-f]{12})$#', $r['headers']['location'] ?? '', $m)) {
+        return ['', '', $r];
+    }
+    $page = http('GET', '/admin/licenses/' . $m[1]);
+    preg_match('/class="key">([A-Z0-9-]+)</', $page['body'], $k);
+    return [$m[1], $k[1] ?? '', $page];
+}
+
+[$licId, $key, $page] = createLicense(['customer' => '<script>alert(1)</script> GmbH', 'domains' => "*.example.com\nshop.test", 'ips' => '10.0.0.0/8', 'expires' => gmdate('Y-m-d', time() + 86400 * 30), 'ttl' => '0']);
+check('license created with key', (bool)preg_match('/^PYP(-[0-9A-Z]{5}){5}$/', $key), substr($page['body'] ?? '', 0, 300));
+check('customer names are escaped (no XSS)', strpos($page['body'], '<script>alert(1)') === false && strpos($page['body'], '&lt;script&gt;') !== false);
+$r = http('POST', '/admin/licenses', ['_csrf' => $token, 'project' => $projectId, 'ips' => '999.1.1.1']);
+check('invalid input rejected with message', $r['code'] === 422 && strpos($r['body'], 'Invalid IP') !== false);
+$r = http('GET', '/admin/licenses?q=GmbH&status=active');
+check('license search finds the license', strpos($r['body'], $licId) !== false);
+
+echo "license api\n";
+$r = http('GET', '/api/v1/license', null, [], false);
+check('GET -> 405', $r['code'] === 405);
+$r = http('POST', '/api/v1/license', '{nope', ['Content-Type: application/json'], false);
+check('invalid JSON -> 400', $r['code'] === 400);
+$r = http('GET', '/api/v1/health', null, [], false);
+check('health endpoint', $r['code'] === 200 && (json_decode($r['body'], true)['ok'] ?? false) === true);
+
+function grant(string $license, array $host): array
+{
+    global $projectId;
+    $kp = sodium_crypto_box_keypair();
+    $nonce = base64_encode(random_bytes(16));
+    $req = ['v' => 1, 'project' => $projectId, 'license' => $license, 'nonce' => $nonce,
+        'epk' => base64_encode(sodium_crypto_box_publickey($kp)), 'host' => $host, 'php' => PHP_VERSION, 'loader' => Loader::VERSION];
+    $r = http('POST', '/api/v1/license', json_encode($req), ['Content-Type: application/json'], false);
+    return [json_decode($r['body'], true) ?: [], $kp, $nonce];
+}
+
+function signed(array $resp, string $pk): bool
+{
+    $sig = base64_decode((string)($resp['signature'] ?? ''), true);
+    unset($resp['signature']);
+    return $sig !== false && strlen($sig) === 64 && sodium_crypto_sign_verify_detached($sig, Loader::canonical($resp), base64_decode($pk));
+}
+
+$host = ['domain' => 'shop.example.com', 'hostname' => 'web1', 'ips' => ['10.1.2.3'], 'macs' => []];
+[$resp, $kp, $nonce] = grant($key, $host);
+$share = isset($resp['key']) ? sodium_crypto_box_seal_open(base64_decode($resp['key']), $kp) : false;
+check('valid license -> ok, signed, nonce echoed', ($resp['status'] ?? '') === 'ok' && signed($resp, $project['sign_public']) && $resp['nonce'] === $nonce, json_encode($resp));
+check('key share matches the project secret', $share === Loader::projectShare(base64_decode($project['secret'])));
+[$resp] = grant($key, ['domain' => 'evil.org'] + $host);
+check('wrong domain -> not_authorized (signed, no key)', ($resp['status'] ?? '') === 'not_authorized' && $resp['key'] === null && signed($resp, $project['sign_public']), json_encode($resp));
+[$resp] = grant('PYP-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE', $host);
+check('unknown key -> invalid', ($resp['status'] ?? '') === 'invalid');
+
+http('POST', "/admin/licenses/$licId/revoke", ['_csrf' => $token]);
+[$resp] = grant($key, $host);
+check('revoked in the UI -> revoked over the API', ($resp['status'] ?? '') === 'revoked', json_encode($resp));
+http('POST', "/admin/licenses/$licId/restore", ['_csrf' => $token]);
+[$resp] = grant($key, $host);
+check('restored -> ok again', ($resp['status'] ?? '') === 'ok');
+
+$r = http('GET', '/admin/checks');
+check('activity log lists the checks', substr_count($r['body'], 'badge ok') >= 2 && strpos($r['body'], 'badge revoked') !== false);
+
+// ---------------------------------------------------------------- real encoder interop
+$main = getenv('PYP_MAIN') ?: dirname($root) . '/ProtectYourePHP';
+if (is_file("$main/bin/pyp")) {
+    echo "interop with the PYP encoder + loader ($main)\n";
+    mkdir("$tmp/app");
+    file_put_contents("$tmp/app/index.php", "<?php\nfunction secret_sum(array \$n): int { \$t = 0; foreach (\$n as \$x) { \$t += \$x; } return \$t; }\necho 'sum=', secret_sum([2, 3, 4]), \"\\n\";\n");
+    $run = static function (array $cmd, array $env = []) use ($strict): array {
+        $p = proc_open(array_merge([PHP_BINARY], $strict, $cmd), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pp, null, $env + getenv());
+        $o = trim((string)stream_get_contents($pp[1]));
+        $e = trim((string)stream_get_contents($pp[2]));
+        return [$o, $e, proc_close($p)];
+    };
+    [$o, $e, $c] = $run(["$main/bin/pyp", 'encode', "--project-file=$tmp/pyp.project.json", "--src=$tmp/app", "--out=$tmp/dist", "--server=$base/api/v1/license"]);
+    check('encode against this server', $c === 0, "$o\n$e");
+    $env = ['PYP_LICENSE' => $key, 'PYP_DOMAIN' => 'shop.example.com', 'PYP_IP' => '10.1.2.3', 'PYP_CACHE_DIR' => "$tmp/cache"];
+    [$o, $e, $c] = $run(["$tmp/dist/index.php"], $env);
+    check('encoded app runs with a license from this server', $c === 0 && $o === 'sum=9' && $e === '', "$o\n$e");
+    http('POST', "/admin/licenses/$licId/revoke", ['_csrf' => $token]);
+    [$o, $e, $c] = $run(["$tmp/dist/index.php"], $env);
+    check('revoking in the UI stops the encoded app (ttl 0)', $c !== 0 && strpos($e, 'not licensed') !== false, "$o\n$e");
+} else {
+    echo "interop skipped (set PYP_MAIN to the ProtectYourePHP repository)\n";
+}
+
+$logText = (string)file_get_contents($log);
+check('no warnings/deprecations in the server log', !preg_match('/(Deprecated|Warning|Notice|Fatal error)/', $logText),
+    implode("\n", preg_grep('/(Deprecated|Warning|Notice|Fatal)/', explode("\n", $logText))));
+
+echo "\nPHP " . PHP_VERSION . ': ' . ($fails === 0 ? "ALL PASSED\n" : "$fails FAILED\n");
+exit($fails === 0 ? 0 : 1);

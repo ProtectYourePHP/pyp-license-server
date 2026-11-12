@@ -1,0 +1,7 @@
+.git
+.github
+data/*
+!data/.htaccess
+!data/README.md
+tests
+.env
