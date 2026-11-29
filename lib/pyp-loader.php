@@ -40,7 +40,7 @@ final class LicenseException extends \RuntimeException
 
 final class Loader
 {
-    const VERSION = '1.6.3';
+    const VERSION = '1.6.4';
     const MAGIC = 'PYP1';
     const MAX_TTL = 604800;
     const MAX_RESPONSE = 65536;
@@ -238,12 +238,15 @@ final class Loader
         return substr($raw, 0, -4);
     }
 
-    /** @return array{0:array,1:string,2:string} header, cipher, raw header (AAD) */
-    private static function parseContainer(string $file): array
+    /**
+     * @param string|null $notEncrypted message when the file contains no PYP container at all
+     * @return array{0:array,1:string,2:string} header, cipher, raw header (AAD)
+     */
+    private static function parseContainer(string $file, ?string $notEncrypted = null): array
     {
         $blob = self::containerBlob($file);
         if ($blob === null) {
-            throw self::exception('corrupt', null);
+            throw self::exception('corrupt', $notEncrypted);
         }
         $len = strlen($blob);
         $hl = unpack('N', substr($blob, 4, 4))[1];
@@ -349,7 +352,13 @@ final class Loader
     {
         $header = [];
         try {
-            [$header, $cipher, $raw] = self::parseContainer($file);
+            // Loader::read() on a file that was not encrypted (encoded without --data-ext for its
+            // extension): say so instead of "corrupt" - only the file name, never the server path
+            $plain = $kind === 'data'
+                ? basename($file) . ' is not an encrypted PYP data file. Encode it with --data-ext (e.g. --data-ext='
+                    . (pathinfo($file, PATHINFO_EXTENSION) ?: 'txt') . '), or read unencrypted files with file_get_contents().'
+                : null;
+            [$header, $cipher, $raw] = self::parseContainer($file, $plain);
             if ($header['kind'] !== $kind) {
                 throw self::exception($kind === 'data' ? 'denied' : 'corrupt', null);
             }
