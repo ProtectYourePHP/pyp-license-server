@@ -1,0 +1,31 @@
+# PYP License Server - for hosting where the document root is this folder itself
+# (shared hosting, Plesk "httpdocs", cPanel "public_html", ...). Upload the repository as it is,
+# no need to change the document root.
+#
+# Every request is rewritten INTERNALLY to public/ - the address in the browser stays the same
+# (/admin, /api/v1/license). Nothing outside public/ can be reached: data/ (database, app key),
+# src/, templates/, lib/, bin/, tests/ and .git do not exist inside public/, so such requests end
+# in the app's 404 page and are never served as files.
+#
+# Even better: point the document root to public/ - then this file is not used at all.
+
+Options -Indexes -MultiViews
+
+# Hidden files and folders (.git, .env, .htaccess, ...) are never served - also without
+# mod_rewrite. /.well-known/ stays reachable for Let's Encrypt certificate challenges.
+RedirectMatch 404 "(^|/)\.(?!well-known/)"
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  # certificate challenges (Let's Encrypt) of the hosting panel
+  RewriteRule ^\.well-known/ - [L]
+  # already inside public/ (after the internal rewrite): handled by public/.htaccess
+  RewriteRule ^public/ - [L]
+  # everything else goes to public/
+  RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>
+
+# Fail closed: without mod_rewrite this folder serves nothing (instead of exposing data/ and src/).
+<IfModule !mod_rewrite.c>
+  Require all denied
+</IfModule>

@@ -49,3 +49,39 @@ jobs:
           curl -fs http://127.0.0.1:8080/api/v1/health | grep -q '"ok":true'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/admin)" = 200
           docker exec pyp test -s /var/www/app/data/setup-token.txt
+
+  apache-htaccess:
+    name: Apache, document root = repository folder (.htaccess)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start Apache with AllowOverride All on the repository folder (like shared hosting)
+        run: |
+          docker run -d --name ht -p 8081:80 -v "$PWD":/var/www/html php:8.4-apache bash -c \
+            "a2enmod rewrite headers >/dev/null && sed -ri 's/AllowOverride None/AllowOverride All/' /etc/apache2/apache2.conf && chown -R www-data /var/www/html/data && apache2-foreground"
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8081/api/v1/health && break; sleep 1; done
+      - name: The app answers, nothing outside public/ is reachable
+        run: |
+          code() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8081$1"; }
+          curl -fs http://127.0.0.1:8081/api/v1/health | grep -q '"ok":true'
+          test "$(code /admin)" = 200
+          test "$(code /assets/app.css)" = 200
+          docker exec ht test -s /var/www/html/data/setup-token.txt
+          for p in /data/setup-token.txt /data/pyp.sqlite /data/app.key /data/ /src/App.php /lib/pyp-loader.php \
+                   /bin/pyp-server /templates/layout.php /tests/e2e.php /.git/config /.git/ /.gitignore /.htaccess /README.md /Dockerfile; do
+            c=$(code "$p"); echo "$p -> $c"
+            case "$c" in 403|404) ;; *) echo "reachable: $p"; exit 1 ;; esac
+          done
+          ! curl -s http://127.0.0.1:8081/data/setup-token.txt | grep -Eq '^[0-9a-f]{24}$'
+          ! curl -s http://127.0.0.1:8081/src/App.php | grep -q 'namespace PypServer'
+          ! curl -s http://127.0.0.1:8081/.git/config | grep -q 'repositoryformatversion'
+          # /.well-known/ stays reachable for Let's Encrypt
+          mkdir -p .well-known/acme-challenge && echo token-ok > .well-known/acme-challenge/t
+          test "$(curl -s http://127.0.0.1:8081/.well-known/acme-challenge/t)" = token-ok
+      - name: Without mod_rewrite nothing is served (fail closed)
+        run: |
+          docker exec ht a2dismod -f rewrite >/dev/null && docker exec ht apachectl -k graceful && sleep 2
+          for p in / /admin /data/pyp.sqlite /src/App.php /.git/config; do
+            c=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8081$p"); echo "$p -> $c"
+            case "$c" in 403|404) ;; *) exit 1 ;; esac
+          done

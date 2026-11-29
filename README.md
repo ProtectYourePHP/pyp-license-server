@@ -68,8 +68,15 @@ use an `https://` license URL.
 
 ### Web hosting
 
-Upload the repository, point the document root to `public/` and make `data/` writable for PHP
-(or set `PYP_DATA_DIR` to a directory outside the web root). Requires `pdo_sqlite` and `sodium`.
+Upload the repository and make `data/` writable for PHP. Requires `pdo_sqlite` and `sodium`.
+
+* **Document root = the uploaded folder** (Plesk `httpdocs`, cPanel `public_html`, ...): works as it
+  is. The `.htaccess` in the root rewrites every request internally to `public/` (the URL stays
+  `/admin`), so `data/`, `src/`, `.git` and all other files outside `public/` are never served.
+  Without `mod_rewrite` it blocks everything instead of exposing files.
+* **Better:** point the document root to `public/` (Plesk: *Hosting Settings → Document root*
+  `httpdocs/public`) and/or set `PYP_DATA_DIR` to a directory outside the web root.
+* **nginx without Apache** ignores `.htaccess`: there the document root **must** be `public/`.
 
 ## Using it with the encoder
 
