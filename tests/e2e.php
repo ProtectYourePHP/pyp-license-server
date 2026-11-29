@@ -237,7 +237,7 @@ http('POST', "/admin/licenses/$lockId", ['_csrf' => $token, 'customer' => 'Lock 
 check('only still-selected lock fields are enforced', ($resp['status'] ?? '') === 'ok', json_encode($resp));
 
 // a CLI check (cron, installer) reports the hostname as domain: it must not become the locked domain
-[$cliId, $cliKey] = createLicense(['customer' => 'Cron AG', 'lock' => ['domain', 'path'], 'ttl' => '0']);
+[$cliId, $cliKey] = createLicense(['customer' => 'Cron AG', 'lock' => ['domain', 'path'], 'ttl' => '0', 'cli' => '1']);
 $hostWeb = ['domain' => 'shop.example.com', 'hostname' => 'web9', 'ips' => ['10.4.4.4'], 'macs' => [], 'path' => '/var/www/shop', 'sapi' => 'web'];
 [$resp] = grant($cliKey, ['domain' => 'web9', 'sapi' => 'cli'] + $hostWeb);
 check('CLI check before the first web request is allowed and does not lock', ($resp['status'] ?? '') === 'ok'
@@ -248,6 +248,16 @@ check('first web request locks to the real domain', ($resp['status'] ?? '') === 
 
 [$resp] = grant($cliKey, ['domain' => '', 'sapi' => 'cli'] + $hostWeb);
 check('CLI without a domain passes the domain lock (cron, artisan)', ($resp['status'] ?? '') === 'ok', json_encode($resp));
+check('license tells the loader that CLI runs without a domain are allowed', ($resp['license']['cli'] ?? null) === true);
+[$strictId, $strictKey] = createLicense(['customer' => 'Strict AG', 'lock' => ['domain'], 'domains' => 'shop.example.com', 'ttl' => '0']);
+[$resp] = grant($strictKey, ['domain' => '', 'sapi' => 'cli'] + $hostWeb);
+check('new licenses: CLI without a domain cannot bypass the domain restriction', ($resp['status'] ?? '') === 'not_authorized'
+    && ($resp['license']['cli'] ?? null) === false, json_encode($resp));
+[$resp] = grant($strictKey, $hostWeb);
+[$resp] = grant($strictKey, ['domain' => '', 'sapi' => 'cli'] + $hostWeb);
+check('new licenses: CLI without a domain cannot bypass the domain lock', ($resp['status'] ?? '') === 'not_authorized', json_encode($resp));
+[$resp] = grant($strictKey, ['domain' => 'shop.example.com', 'sapi' => 'cli'] + $hostWeb);
+check('CLI with PYP_DOMAIN passes', ($resp['status'] ?? '') === 'ok', json_encode($resp));
 
 [$pathId, $pathKey] = createLicense(['customer' => 'Path AG', 'paths' => "/srv/apps/*\n/var/www/shop"]);
 [$resp] = grant($pathKey, ['path' => '/srv/apps/one'] + $hostB);

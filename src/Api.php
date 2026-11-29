@@ -108,6 +108,8 @@ final class Api
             'ips' => $lock['ips'] ?: $l['ips'],
             'macs' => $lock['macs'] ?: $l['macs'],
             'paths' => $lock['path'] !== null ? [$lock['path']] : $l['paths'],
+            // false: CLI runs without a domain do not pass domain restriction / lock (loader 1.6+ re-checks)
+            'cli' => (bool)$l['cli'],
         ];
     }
 
@@ -127,8 +129,9 @@ final class Api
     public static function lockMismatch(array $l, array $host): ?string
     {
         $lock = self::activeLock($l);
-        // CLI runs without a configured domain (loader 1.3+) have none to compare
-        $noDomain = ($host['sapi'] ?? 'web') === 'cli' && $host['domain'] === '';
+        // CLI runs without a configured domain (loader 1.3+) have none to compare; they only pass the
+        // domain lock when the license allows CLI runs without a domain
+        $noDomain = ($host['sapi'] ?? 'web') === 'cli' && $host['domain'] === '' && !empty($l['cli']);
         if ($lock['domain'] !== null && !$noDomain && strcasecmp($lock['domain'], $host['domain']) !== 0) {
             return 'domain';
         }

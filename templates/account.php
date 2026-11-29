@@ -12,7 +12,7 @@
       <div class="fields">
         <div><label for="current">Current password</label><input id="current" name="current" type="password" required autocomplete="current-password"></div>
         <div class="form-row">
-          <div><label for="password">New password</label><input id="password" name="password" type="password" required minlength="12" autocomplete="new-password"><span class="hint">At least 12 characters.</span></div>
+          <div><label for="password">New password</label><input id="password" name="password" type="password" required minlength="12" autocomplete="new-password" aria-describedby="password-hint"><span class="hint" id="password-hint">At least 12 characters.</span></div>
           <div><label for="password2">Repeat new password</label><input id="password2" name="password2" type="password" required minlength="12" autocomplete="new-password"></div>
         </div>
         <button class="btn btn-primary" type="submit">Change password</button>

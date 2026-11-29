@@ -19,8 +19,8 @@ $actions = $actions ?? [];
   <?php if (!$events): ?>
     <div class="Box-empty">No events recorded.</div>
   <?php else: ?>
-  <div class="table-wrap"><table>
-    <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th><th>IP</th><th>Detail</th></tr></thead>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Audit log events"><table>
+    <thead><tr><th scope="col">When</th><th scope="col">Actor</th><th scope="col">Action</th><th scope="col">Target</th><th scope="col">IP</th><th scope="col">Detail</th></tr></thead>
     <tbody>
     <?php foreach ($events as $ev):
         $target = (string)($ev['target'] ?? '');

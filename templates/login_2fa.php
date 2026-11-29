@@ -9,8 +9,8 @@
     <?= $csrf() ?>
     <div>
       <label for="code">Authentication code</label>
-      <input id="code" name="code" type="text" required autofocus maxlength="32" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" class="mono">
-      <span class="hint">Enter the 6-digit code from your authenticator app, or one of your recovery codes.</span>
+      <span class="hint" id="code-hint">Enter the 6-digit code from your authenticator app, or one of your recovery codes.</span>
+      <input id="code" name="code" type="text" required autofocus maxlength="32" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" enterkeyhint="done" class="mono" aria-describedby="code-hint"<?= $error ? ' aria-invalid="true"' : '' ?>>
     </div>
     <button class="btn btn-primary btn-block" type="submit">Verify</button>
   </form>

@@ -345,6 +345,7 @@ final class Store
             $r[$k] = json_decode((string)($r[$k] ?? '[]'), true) ?: [];
         }
         $r['revoked'] = (bool)$r['revoked'];
+        $r['cli'] = (bool)($r['cli'] ?? true);
         $r['ttl'] = (int)$r['ttl'];
         $r['state'] = $r['revoked'] ? 'revoked' : ($r['expires_at'] !== null && $r['expires_at'] <= self::now() ? 'expired' : 'active');
         return $r;
@@ -420,7 +421,7 @@ final class Store
             'customer' => $customer, 'email' => $email, 'type' => $type, 'expires_at' => $expires === '' ? null : $expires,
             'support_until' => $supportUntil, 'updates_until' => $updatesUntil,
             'domains' => $domains, 'ips' => $ips, 'macs' => $macs, 'paths' => $paths, 'lock_fields' => $lock, 'ttl' => $ttl,
-            'message' => $message === '' ? null : $message, 'note' => $note,
+            'message' => $message === '' ? null : $message, 'note' => $note, 'cli' => !empty($in['cli']) ? 1 : 0,
         ];
     }
 
@@ -431,7 +432,7 @@ final class Store
     public const DEFAULT_LOCK = ['domain', 'path'];
 
     private const LICENSE_COLUMNS = ['customer', 'email', 'type', 'expires_at', 'support_until', 'updates_until',
-        'domains', 'ips', 'macs', 'paths', 'lock_fields', 'ttl', 'message', 'note'];
+        'domains', 'ips', 'macs', 'paths', 'lock_fields', 'ttl', 'message', 'note', 'cli'];
 
     private static function licenseValues(array $d): array
     {

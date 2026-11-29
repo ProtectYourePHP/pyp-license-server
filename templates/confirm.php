@@ -11,8 +11,8 @@
     <input type="hidden" name="next" value="<?= $e($next) ?>">
     <div>
       <label for="password">Password</label>
-      <input id="password" name="password" type="password" required autofocus autocomplete="current-password">
-      <span class="hint">You are entering sudo mode. We won't ask for your password again for 15 minutes.</span>
+      <input id="password" name="password" type="password" required autofocus autocomplete="current-password" aria-describedby="password-hint"<?= $error ? ' aria-invalid="true"' : '' ?>>
+      <span class="hint" id="password-hint">You are entering sudo mode. We won't ask for your password again for 15 minutes.</span>
     </div>
     <button class="btn btn-primary btn-block" type="submit">Confirm</button>
   </form>

@@ -19,6 +19,8 @@
  *       'cache_dir'      => '/var/cache/pyp',     // or env PYP_CACHE_DIR
  *       'activation_url' => '/pyp/activate.php',  // where unlicensed visitors are sent
  *       'allow_change'   => false,                // allow replacing an active license on activate.php
+ *       'activation_token' => '...',              // or env PYP_ACTIVATION_TOKEN: required on activate.php
+ *                                                 //   (always needed to replace an active license)
  *       'on_error'       => function ($type, $message) {},
  *       'throw'          => true,                 // throw \Pyp\LicenseException instead of exiting
  *   ]);
@@ -38,7 +40,7 @@ final class LicenseException extends \RuntimeException
 
 final class Loader
 {
-    const VERSION = '1.5.0';
+    const VERSION = '1.6.0';
     const MAGIC = 'PYP1';
     const MAX_TTL = 604800;
     const MAX_RESPONSE = 65536;
@@ -1075,6 +1077,19 @@ final class Loader
         return array_keys($macs);
     }
 
+    /** May CLI runs without a domain skip the domain restriction? (absent field = yes, for old servers) */
+    public static function cliWithoutDomain(array $lic): bool
+    {
+        return !array_key_exists('cli', $lic) || $lic['cli'] !== false;
+    }
+
+    /** Token that protects activate.php (config activation_token or env PYP_ACTIVATION_TOKEN), or null. */
+    public static function activationToken(): ?string
+    {
+        $t = self::$config['activation_token'] ?? (getenv('PYP_ACTIVATION_TOKEN') ?: null);
+        return is_string($t) && strlen(trim($t)) >= 12 ? trim($t) : null;
+    }
+
     /** @return string|null null when allowed, otherwise expired|domain|ip|mac|path */
     public static function checkRestrictions(array $lic, array $host): ?string
     {
@@ -1098,8 +1113,13 @@ final class Loader
                 return 'path';
             }
         }
-        // CLI without a configured domain (cron, artisan) has none to check; set PYP_DOMAIN to enforce it
+        // CLI without a configured domain (cron, artisan) has none to check. A license with
+        // "cli": false (protocol 1.6) refuses such runs: they must set PYP_DOMAIN. Without the
+        // field (older servers) they are allowed, as before.
         $noDomain = ($host['sapi'] ?? 'web') === 'cli' && (string)($host['domain'] ?? '') === '';
+        if (!empty($lic['domains']) && $noDomain && !self::cliWithoutDomain($lic)) {
+            return 'domain';
+        }
         if (!empty($lic['domains']) && !$noDomain) {
             $d = (string)($host['domain'] ?? '');
             $ok = false;
@@ -1349,6 +1369,14 @@ final class Activation
 
         $state = Loader::licenseState($project, $srv);
         $allowChange = !empty($site['allow_change']);
+        $token = Loader::activationToken();
+        // Without a token anybody who can open this page may activate. That is needed for the first
+        // activation, but an existing license must not be swapped by visitors: replacing an active
+        // license, or one that only fails because the license server is unreachable right now,
+        // always requires the activation token.
+        $protectedKey = $state['key'] !== '' && ($state['ok'] || $state['type'] === 'unreachable');
+        $needToken = $token !== null || $protectedKey;
+        $canChange = (!$state['ok'] || $allowChange) && (!$needToken || $token !== null);
         $error = null;
         $ip = (string)($_SERVER['REMOTE_ADDR'] ?? 'cli');
 
@@ -1358,8 +1386,12 @@ final class Activation
                 $error = 'Your session has expired. Please try again.';
             } elseif ($state['ok'] && !$allowChange) {
                 $error = 'A valid license is already active for this installation.';
+            } elseif (!$canChange) {
+                $error = 'The license of this installation can only be changed with the activation token (PYP_ACTIVATION_TOKEN).';
             } elseif (Loader::rateLimited('activate', $ip, 10, 900)) {
                 $error = 'Too many attempts. Please wait a few minutes.';
+            } elseif ($needToken && !hash_equals((string)$token, trim((string)($_POST['token'] ?? '')))) {
+                $error = 'The activation token is wrong.';
             } elseif (!preg_match(Loader::KEY_PATTERN, $key)) {
                 $error = 'Please enter a license key in the form PYP-XXXXX-XXXXX-...';
             } else {
@@ -1410,15 +1442,21 @@ final class Activation
         if ($error !== null) {
             $body .= '<p class="err">' . $h($error) . '</p>';
         }
-        if (!$state['ok'] || $allowChange) {
+        if ($canChange) {
             $action = $inline ? $h($_SERVER['REQUEST_URI'] ?? '') : '';
             $body .= '<form method="post" action="' . $action . '" autocomplete="off">'
                 . '<label for="pyp-license">License key</label>'
                 . '<input id="pyp-license" name="license" required maxlength="80" placeholder="PYP-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" spellcheck="false">'
+                . ($needToken ? '<label for="pyp-token">Activation token</label>'
+                    . '<input id="pyp-token" name="token" type="password" required maxlength="200" autocomplete="off">' : '')
                 . '<input type="hidden" name="csrf" value="' . $h($csrf) . '">'
                 . '<input type="hidden" name="return" value="' . $h($return) . '">'
                 . '<input type="hidden" name="pyp_action" value="activate">'
                 . '<button type="submit">Activate</button></form>';
+        }
+        if (!$canChange && (!$state['ok'] || $allowChange)) {
+            $body .= '<p>To change the license, the site administrator sets the environment variable '
+                . '<code>PYP_ACTIVATION_TOKEN</code> and enters it here.</p>';
         }
         if (!$state['ok'] && !headers_sent() && $inline) {
             http_response_code(403);

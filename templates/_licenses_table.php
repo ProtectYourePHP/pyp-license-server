@@ -2,8 +2,8 @@
 <?php if (!$licenses): ?>
   <div class="Box-empty">No licenses found.</div>
 <?php else: ?>
-<div class="table-wrap"><table>
-  <thead><tr><th>Customer</th><th>Status</th><th>Type</th><?php if ($showProject): ?><th>Project</th><?php endif; ?><th>Installation</th><th>Valid until</th><th>Last check</th></tr></thead>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Licenses"><table>
+  <thead><tr><th scope="col">Customer</th><th scope="col">Status</th><th scope="col">Type</th><?php if ($showProject): ?><th scope="col">Project</th><?php endif; ?><th scope="col">Installation</th><th scope="col">Valid until</th><th scope="col">Last check</th></tr></thead>
   <tbody>
   <?php foreach ($licenses as $l): $lock = Api::activeLock($l); ?>
     <tr>

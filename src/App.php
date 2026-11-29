@@ -643,7 +643,7 @@ final class App
             'expires' => $day($l['expires_at']), 'support_until' => $day($l['support_until']), 'updates_until' => $day($l['updates_until']),
             'domains' => implode("\n", $l['domains']), 'ips' => implode("\n", $l['ips']), 'macs' => implode("\n", $l['macs']),
             'paths' => implode("\n", $l['paths']), 'lock' => $l['lock_fields'],
-            'ttl' => $l['ttl'], 'message' => (string)$l['message'], 'note' => $l['note'],
+            'ttl' => $l['ttl'], 'message' => (string)$l['message'], 'note' => $l['note'], 'cli' => $l['cli'],
         ];
     }
 

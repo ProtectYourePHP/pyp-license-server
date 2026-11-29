@@ -13,10 +13,10 @@
     <div class="Subhead"><h2>Project</h2></div>
     <div>
       <label for="project">Project</label>
-      <select id="project" name="project" required>
+      <select id="project" name="project" required aria-describedby="project-hint">
         <?php foreach ($projects as $p): ?><option value="<?= $e($p['id']) ?>"<?= ($input['project'] ?? '') === $p['id'] ? ' selected' : '' ?>><?= $e($p['name']) ?></option><?php endforeach; ?>
       </select>
-      <span class="hint">The product this license unlocks.</span>
+      <span class="hint" id="project-hint">The product this license unlocks.</span>
     </div>
   </section>
   <?php include __DIR__ . '/_license_fields.php'; ?>

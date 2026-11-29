@@ -97,6 +97,11 @@ final class Db
             'CREATE INDEX audit_action ON audit(action)',
             [self::class, 'migrateKeys'],
         ],
+        // "cli": may CLI runs without a domain skip domain restriction and lock? Existing licenses: yes
+        // (unchanged behaviour), new licenses: no by default (protocol 1.6)
+        4 => [
+            'ALTER TABLE licenses ADD COLUMN cli INTEGER NOT NULL DEFAULT 1',
+        ],
     ];
 
     public static function pdo(): \PDO

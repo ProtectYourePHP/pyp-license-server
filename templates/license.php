@@ -57,9 +57,9 @@ $period = static function (?string $iso, string $empty) use ($e): string {
 
   <div class="stack">
     <div class="Box">
-      <div class="Box-header"><h2 class="Box-title"><?= View::icon('key', 16) ?>License key</h2></div>
+      <div class="Box-header"><h2 class="Box-title" id="key-title"><?= View::icon('key', 16) ?>License key</h2></div>
       <div class="Box-body">
-        <div class="keybox"><code><?= $e($license['license_key']) ?></code><button class="btn btn-sm" type="button" data-copy="<?= $e($license['license_key']) ?>"><span class="copy-label">Copy</span></button></div>
+        <div class="keybox"><code><?= $e($license['license_key']) ?></code><button class="btn btn-sm" type="button" data-copy="<?= $e($license['license_key']) ?>" aria-describedby="key-title" hidden><span class="copy-label">Copy</span></button></div>
         <span class="hint">Send this key to the customer. They enter it on <code>/pyp/activate.php</code>.</span>
       </div>
     </div>

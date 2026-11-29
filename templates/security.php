@@ -13,7 +13,7 @@ $error = $error ?? null;
   <div class="Settings-main">
     <div>
       <div class="Subhead">
-        <h2>Two-factor authentication</h2>
+        <h2 id="twofa-title">Two-factor authentication</h2>
         <?= $totpEnabled ? View::label('Enabled', 'green') : View::label('Off', 'gray') ?>
       </div>
 
@@ -26,8 +26,8 @@ $error = $error ?? null;
             <?php foreach ($recoveryCodes as $c): ?><span><?= $e($c) ?></span><?php endforeach; ?>
           </div>
           <div class="Box-footer">
-            <button class="btn" type="button" data-copy="<?= $e(implode("\n", $recoveryCodes)) ?>"><?= View::icon('copy', 16) ?><span class="copy-label">Copy</span></button>
-            <button class="btn" type="button" data-download-text="<?= $e(implode("\n", $recoveryCodes) . "\n") ?>" data-filename="pyp-recovery-codes.txt"><?= View::icon('download', 16) ?>Download</button>
+            <button class="btn" type="button" data-copy="<?= $e(implode("\n", $recoveryCodes)) ?>" aria-describedby="twofa-title" hidden><?= View::icon('copy', 16) ?><span class="copy-label">Copy</span></button>
+            <button class="btn" type="button" data-download-text="<?= $e(implode("\n", $recoveryCodes) . "\n") ?>" data-filename="pyp-recovery-codes.txt" aria-describedby="twofa-title" hidden><?= View::icon('download', 16) ?>Download</button>
           </div>
         </div>
       <?php endif; ?>
@@ -39,11 +39,11 @@ $error = $error ?? null;
       <?php elseif ($setup): ?>
         <ol class="steps">
           <li>
-            <b>Add this key to your authenticator app</b> (Google Authenticator, 1Password, Microsoft Authenticator, ...)
+            <b id="secret-label">Add this key to your authenticator app</b> (Google Authenticator, 1Password, Microsoft Authenticator, ...)
             <div class="Box mt-3">
               <div class="Box-body d-flex items-center between gap-2 wrap">
                 <span class="secret"><?= $e(trim(chunk_split((string)$setup['secret'], 4, ' '))) ?></span>
-                <button class="btn btn-sm" type="button" data-copy="<?= $e($setup['secret']) ?>"><?= View::icon('copy', 14) ?><span class="copy-label">Copy</span></button>
+                <button class="btn btn-sm" type="button" data-copy="<?= $e($setup['secret']) ?>" aria-describedby="secret-label" hidden><?= View::icon('copy', 14) ?><span class="copy-label">Copy</span></button>
               </div>
             </div>
             <p class="mb-2"><a href="<?= $e($setup['uri']) ?>">Open in authenticator app</a></p>
@@ -54,7 +54,7 @@ $error = $error ?? null;
               <?= $csrf() ?>
               <div class="maxw-sm">
                 <label for="code">Code</label>
-                <input id="code" name="code" type="text" required autofocus maxlength="6" minlength="6" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code" class="mono">
+                <input id="code" name="code" type="text" required autofocus maxlength="6" minlength="6" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="done" class="mono"<?= $error ? ' aria-invalid="true"' : '' ?>>
               </div>
               <button class="btn btn-primary" type="submit">Verify and enable</button>
             </form>

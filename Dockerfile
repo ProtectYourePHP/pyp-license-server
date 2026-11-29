@@ -16,6 +16,9 @@ RUN set -eux; \
       echo '  </Directory>'; \
       echo '  Header always set X-Content-Type-Options nosniff'; \
       echo '  Header always set Referrer-Policy same-origin'; \
+      echo '  <LocationMatch "^/assets/">'; \
+      echo '    Header set Cache-Control "public, max-age=31536000, immutable"'; \
+      echo '  </LocationMatch>'; \
       echo '</VirtualHost>'; \
     } > /etc/apache2/sites-available/000-default.conf; \
     { \

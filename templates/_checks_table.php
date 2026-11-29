@@ -7,13 +7,13 @@ $showLicense = $showLicense ?? true;   // hide on the license's own page
 <?php if (!$checks): ?>
   <div class="Box-empty">No license checks yet. They appear here when an encoded application contacts this server.</div>
 <?php else: ?>
-<div class="table-wrap"><table>
+<div class="table-wrap" tabindex="0" role="region" aria-label="License checks"><table>
   <thead><tr>
-    <th>Result</th>
-    <?php if ($showLicense): ?><th>License</th><?php endif; ?>
-    <th>Installation</th>
-    <?php if (!$compact): ?><th>Client</th><th>PHP / loader</th><?php endif; ?>
-    <th class="right">When</th>
+    <th scope="col">Result</th>
+    <?php if ($showLicense): ?><th scope="col">License</th><?php endif; ?>
+    <th scope="col">Installation</th>
+    <?php if (!$compact): ?><th scope="col">Client</th><th scope="col">PHP / loader</th><?php endif; ?>
+    <th scope="col" class="right">When</th>
   </tr></thead>
   <tbody>
   <?php foreach ($checks as $c): ?>

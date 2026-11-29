@@ -15,10 +15,10 @@ $encodeCmd = "php bin/pyp encode --project-file=pyp.project.json \\\n  --src=./a
 <div class="cols">
   <div class="stack">
     <div class="Box">
-      <div class="Box-header"><h2 class="Box-title">Encode your application</h2></div>
+      <div class="Box-header"><h2 class="Box-title" id="encode-title">Encode your application</h2></div>
       <div class="Box-body">
         <p class="mt-0 muted">Download the project file and run the PYP encoder with this server as license URL.</p>
-        <div class="pre-wrap"><pre><?= $e($encodeCmd) ?></pre><button class="btn btn-sm" type="button" data-copy="<?= $e($encodeCmd) ?>"><?= View::icon('copy', 14) ?><span class="copy-label">Copy</span></button></div>
+        <div class="pre-wrap"><pre><?= $e($encodeCmd) ?></pre><button class="btn btn-sm" type="button" data-copy="<?= $e($encodeCmd) ?>" aria-describedby="encode-title" hidden><?= View::icon('copy', 14) ?><span class="copy-label">Copy</span></button></div>
       </div>
       <form method="post" action="<?= $purl ?>/download" class="Box-footer">
         <?= $csrf() ?>
@@ -35,7 +35,7 @@ $encodeCmd = "php bin/pyp encode --project-file=pyp.project.json \\\n  --src=./a
       <div class="Box-header"><h2 class="Box-title">Details</h2></div>
       <div class="Box-body">
         <dl class="kv">
-          <dt>License URL</dt><dd><span class="copyline"><code><?= $e($apiUrl) ?></code><button class="btn btn-sm" type="button" data-copy="<?= $e($apiUrl) ?>"><span class="copy-label">Copy</span></button></span></dd>
+          <dt id="url-label">License URL</dt><dd><span class="copyline"><code><?= $e($apiUrl) ?></code><button class="btn btn-sm" type="button" data-copy="<?= $e($apiUrl) ?>" aria-describedby="url-label" hidden><span class="copy-label">Copy</span></button></span></dd>
           <dt>Public key</dt><dd class="mono"><?= $e($project['sign_public']) ?></dd>
           <dt>Created</dt><dd><?= View::date($project['created_at']) ?></dd>
         </dl>
