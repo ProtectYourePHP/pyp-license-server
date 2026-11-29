@@ -45,7 +45,8 @@ or with Docker.
   `PYP_ADMIN_PASSWORD` or `bin/pyp-server user:create`.
 * Only `public/` is the document root; `data/` is never served.
 
-The dashboard shows a security checklist for the running instance.
+The dashboard shows a security checklist for the running instance, with one-click fixes where the
+admin can resolve an item itself (public base URL, guided move of the app key to `PYP_APP_KEY`).
 
 ## Quick start
 
@@ -86,7 +87,7 @@ Upload the repository, point the document root to `public/` and make `data/` wri
 | `PYP_APP_NAME` | `PYP License Server` | shown in the UI |
 | `PYP_RATE_LIMIT` | `120` | license API requests per IP and minute (`0` = off) |
 | `PYP_TRUST_PROXY` | `0` | number of reverse proxies in front (`1` = one); enables `X-Forwarded-For` / `-Proto` |
-| `PYP_BASE_URL` | from request | public URL, e.g. `https://licenses.example.com` |
+| `PYP_BASE_URL` | from request | public URL, e.g. `https://licenses.example.com`; can also be set under Settings > Server |
 | `PYP_SESSION_IDLE` | `3600` | admin sign-out after this many idle seconds |
 | `PYP_REQUIRE_2FA` | `0` | `1` = every admin must set up two-factor authentication |
 | `PYP_ADMIN_EMAIL`, `PYP_ADMIN_PASSWORD` | | create the first admin automatically |

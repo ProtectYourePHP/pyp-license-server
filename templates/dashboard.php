@@ -18,6 +18,17 @@
     <div class="Box-row <?= !empty($s['ok']) ? 'good' : 'attn' ?>">
       <?= View::icon(!empty($s['ok']) ? 'check' : 'alert', 16) ?>
       <div class="text"><b><?= $e($s['label']) ?></b><?php if (!empty($s['hint'])): ?><span><?= $e($s['hint']) ?></span><?php endif; ?></div>
+      <?php if (empty($s['ok']) && !empty($s['action'])): $a = $s['action']; ?>
+        <?php if (isset($a['post'])): ?>
+          <form method="post" action="<?= $e($a['post']) ?>"<?= isset($a['confirm']) ? ' data-confirm="' . $e($a['confirm']) . '"' : '' ?>>
+            <?= $csrf() ?>
+            <?php foreach ($a['fields'] ?? [] as $fk => $fv): ?><input type="hidden" name="<?= $e($fk) ?>" value="<?= $e($fv) ?>"><?php endforeach; ?>
+            <button class="btn btn-sm" type="submit"><?= $e($a['label']) ?></button>
+          </form>
+        <?php else: ?>
+          <a class="btn btn-sm" href="<?= $e($a['href']) ?>"><?= $e($a['label']) ?></a>
+        <?php endif; ?>
+      <?php endif; ?>
     </div>
   <?php endforeach; ?>
 </div>

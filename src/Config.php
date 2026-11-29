@@ -19,6 +19,8 @@ namespace PypServer;
 final class Config
 {
     private static ?string $key = null;
+    /** Base URL saved in the admin (settings table); PYP_BASE_URL takes precedence. */
+    private static ?string $storedBaseUrl = null;
 
     public static function dataDir(): string
     {
@@ -59,7 +61,23 @@ final class Config
     /** Configured public base URL without trailing slash, or null. */
     public static function baseUrl(): ?string
     {
-        $v = rtrim((string)getenv('PYP_BASE_URL'), '/');
+        return self::validBaseUrl((string)getenv('PYP_BASE_URL')) ?? self::$storedBaseUrl;
+    }
+
+    public static function baseUrlFromEnv(): bool
+    {
+        return self::validBaseUrl((string)getenv('PYP_BASE_URL')) !== null;
+    }
+
+    public static function setStoredBaseUrl(?string $url): void
+    {
+        self::$storedBaseUrl = $url !== null ? self::validBaseUrl($url) : null;
+    }
+
+    /** "https://host[:port][/path]" without trailing slash, or null if invalid. */
+    public static function validBaseUrl(string $v): ?string
+    {
+        $v = rtrim(trim($v), '/');
         return preg_match('#^https?://[A-Za-z0-9.\-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?$#', $v) ? $v : null;
     }
 
@@ -77,6 +95,30 @@ final class Config
     public static function appKeyFromEnv(): bool
     {
         return (bool)getenv('PYP_APP_KEY');
+    }
+
+    public static function appKeyFile(): string
+    {
+        return self::dataDir() . '/app.key';
+    }
+
+    /**
+     * Where the app key lives: env (only PYP_APP_KEY), env+file (PYP_APP_KEY set, data/app.key still
+     * present), file (only data/app.key). With env+file, $matches tells if both hold the same key.
+     *
+     * @return array{source: string, matches: bool}
+     */
+    public static function appKeyStatus(): array
+    {
+        $file = self::appKeyFile();
+        if (!self::appKeyFromEnv()) {
+            return ['source' => 'file', 'matches' => false];
+        }
+        if (!is_file($file)) {
+            return ['source' => 'env', 'matches' => false];
+        }
+        $k = base64_decode(trim((string)@file_get_contents($file)), true);
+        return ['source' => 'env+file', 'matches' => $k !== false && hash_equals(self::appKey(), $k)];
     }
 
     /** Sub-key for keyed hashes (license key index, recovery codes), derived from the app key. */

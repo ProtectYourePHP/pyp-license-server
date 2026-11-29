@@ -594,6 +594,27 @@ final class Store
         ];
     }
 
+    // ---------------------------------------------------------------- settings
+
+    public function setting(string $name): ?string
+    {
+        $s = $this->db->prepare('SELECT value FROM settings WHERE name = ?');
+        $s->execute([$name]);
+        $v = $s->fetchColumn();
+        return $v === false ? null : (string)$v;
+    }
+
+    public function setSetting(string $name, ?string $value): void
+    {
+        if ($value === null) {
+            $this->db->prepare('DELETE FROM settings WHERE name = ?')->execute([$name]);
+            return;
+        }
+        $this->db->prepare('INSERT INTO settings (name, value, updated_at) VALUES (?, ?, ?)
+                            ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
+            ->execute([$name, $value, self::now()]);
+    }
+
     // ---------------------------------------------------------------- audit log
 
     public function audit(string $action, ?array $user, ?string $target = null, ?string $detail = null): void

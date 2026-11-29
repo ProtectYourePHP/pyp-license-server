@@ -344,6 +344,30 @@ check('other sessions are signed out after a password change', $r['code'] === 30
 $jar = $second;
 $token = csrf(http('GET', '/admin/account')['body']);
 
+echo "server settings\n";
+$r = http('GET', '/admin');
+check('dashboard offers one-click fixes for the base URL and the app key',
+    strpos($r['body'], 'action="/admin/settings/server/base-url"') !== false && strpos($r['body'], 'href="/admin/settings/server#app-key"') !== false);
+$token = csrf($r['body']);
+$r = http('POST', '/admin/settings/server/base-url', ['_csrf' => $token, 'base_url' => 'javascript:alert(1)']);
+check('invalid base URL is rejected', $r['code'] === 422);
+$r = http('POST', '/admin/settings/server/base-url', ['_csrf' => $token, 'base_url' => $base . '/', 'next' => '/admin']);
+check('base URL applied from the dashboard', $r['code'] === 303 && ($r['headers']['location'] ?? '') === '/admin');
+$r = http('GET', '/admin');
+check('checklist shows the base URL as configured', strpos($r['body'], 'action="/admin/settings/server/base-url"') === false);
+$r = http('GET', '/admin/settings/server');
+check('server settings page renders', $r['code'] === 200 && strpos($r['body'], 'value="' . $base . '"') !== false && strpos($r['body'], 'Reveal app key') !== false);
+$r = http('POST', '/admin/settings/server/reveal-key', ['_csrf' => $token]);
+$r = http('GET', '/admin/settings/server');
+$appKey = trim((string)file_get_contents("$tmp/data/app.key"));
+check('app key is revealed once for PYP_APP_KEY', strpos($r['body'], 'PYP_APP_KEY=' . $appKey) !== false);
+$r = http('GET', '/admin/settings/server');
+check('revealed app key is not shown again', strpos($r['body'], $appKey) === false);
+$r = http('POST', '/admin/settings/server/delete-key-file', ['_csrf' => $token]);
+check('key file is not removed while PYP_APP_KEY is not set', is_file("$tmp/data/app.key"));
+$r = http('GET', '/admin/audit');
+check('settings changes are audited', strpos($r['body'], 'settings.base_url') !== false && strpos($r['body'], 'settings.app_key_revealed') !== false);
+
 echo "migration\n";
 $mig = "$tmp/migrate.php";
 file_put_contents($mig, '<?php

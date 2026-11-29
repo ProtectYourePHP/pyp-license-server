@@ -102,6 +102,10 @@ final class Db
         4 => [
             'ALTER TABLE licenses ADD COLUMN cli INTEGER NOT NULL DEFAULT 1',
         ],
+        // server settings made in the admin (public base URL)
+        5 => [
+            'CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)',
+        ],
     ];
 
     public static function pdo(): \PDO

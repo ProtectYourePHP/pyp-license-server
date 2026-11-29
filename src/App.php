@@ -15,6 +15,7 @@ final class App
     public function __construct()
     {
         $this->store = new Store(Db::pdo());
+        Config::setStoredBaseUrl($this->store->setting('base_url'));
     }
 
     public function run(): void
@@ -498,6 +499,10 @@ final class App
             Http::redirect('/admin/account');
             return;
         }
+        if ($path === '/admin/settings/server' || str_starts_with($path, '/admin/settings/server/')) {
+            $this->serverSettings($method, $path, $user, $v);
+            return;
+        }
         if ($path === '/admin/account/security' || str_starts_with($path, '/admin/account/2fa/')) {
             $this->security($method, $path, $user, $v);
             return;
@@ -592,21 +597,111 @@ final class App
         ], $error ? 422 : 200);
     }
 
-    /** @return list<array{ok: bool, label: string, hint: string}> */
+    /**
+     * Each item may carry an action: a link (href) or a one-click POST (post + fields) that resolves it.
+     *
+     * @return list<array{ok: bool, label: string, hint: string, action?: array}>
+     */
     private function securityChecklist(array $viewUser): array
     {
+        $suggested = self::suggestedBaseUrl();
+        $key = Config::appKeyStatus();
         return [
             ['ok' => Http::isHttps(), 'label' => 'Admin and API are served over HTTPS',
                 'hint' => 'Put a TLS reverse proxy in front of the server (set PYP_TRUST_PROXY=1) or enable HTTPS in your hosting.'],
             ['ok' => $viewUser['totp_enabled'], 'label' => 'Two-factor authentication is enabled for your account',
-                'hint' => 'Set it up under Account > Security. PYP_REQUIRE_2FA=1 makes it mandatory for all admins.'],
-            ['ok' => Config::appKeyFromEnv(), 'label' => 'App key is kept outside the data directory',
-                'hint' => 'Set PYP_APP_KEY so a copy of the data directory alone does not reveal project secrets and license keys.'],
+                'hint' => 'Set it up under Account > Security. PYP_REQUIRE_2FA=1 makes it mandatory for all admins.',
+                'action' => ['href' => '/admin/account/security', 'label' => 'Set up']],
+            ['ok' => $key['source'] === 'env', 'label' => 'App key is kept outside the data directory',
+                'hint' => $key['source'] === 'env+file'
+                    ? 'PYP_APP_KEY is set, but data/app.key still exists. Remove the file so a copy of the data directory reveals nothing.'
+                    : 'Set PYP_APP_KEY so a copy of the data directory alone does not reveal project secrets and license keys.',
+                'action' => ['href' => '/admin/settings/server#app-key', 'label' => 'Resolve']],
             ['ok' => Config::baseUrl() !== null, 'label' => 'Public base URL is configured',
-                'hint' => 'Set PYP_BASE_URL (e.g. https://licenses.example.com) so links never depend on the Host header.'],
+                'hint' => 'Links and the license URL shown here should not depend on the Host header of a request.',
+                'action' => ['post' => '/admin/settings/server/base-url', 'fields' => ['base_url' => $suggested, 'next' => '/admin'],
+                    'label' => 'Apply ' . preg_replace('#^https?://#', '', $suggested),
+                    'confirm' => "Save $suggested as the public base URL of this server?"]],
             ['ok' => Config::rateLimit() > 0, 'label' => 'License API rate limit is on',
                 'hint' => 'PYP_RATE_LIMIT=0 disables it - only do that for tests.'],
         ];
+    }
+
+    /** The URL this admin is reached at right now (what an admin would usually configure). */
+    private static function suggestedBaseUrl(): string
+    {
+        $host = strtolower((string)($_SERVER['HTTP_HOST'] ?? 'localhost'));
+        if (!preg_match('/^[a-z0-9.\-]+(:\d+)?$/', $host)) {
+            $host = 'localhost';
+        }
+        return (Http::isHttps() ? 'https' : 'http') . '://' . $host;
+    }
+
+    private function serverSettings(string $method, string $path, array $user, array $v): void
+    {
+        $back = '/admin/settings/server';
+        $error = null;
+        if ($method === 'POST') {
+            switch ($path) {
+                case '/admin/settings/server/base-url':
+                    if (!$this->requireSudo($back)) {
+                        return;
+                    }
+                    if (Config::baseUrlFromEnv()) {
+                        Http::flash('PYP_BASE_URL is set in the environment and takes precedence. Change it there.', 'err');
+                        Http::redirect($back);
+                        return;
+                    }
+                    $raw = trim((string)($_POST['base_url'] ?? ''));
+                    $url = $raw === '' ? null : Config::validBaseUrl($raw);
+                    if ($raw !== '' && $url === null) {
+                        $error = 'Enter a URL like https://licenses.example.com (no query string).';
+                        break;
+                    }
+                    $this->store->setSetting('base_url', $url);
+                    $this->store->audit('settings.base_url', $user, null, $url ?? 'removed');
+                    Http::flash($url !== null ? "Public base URL set to $url." : 'Public base URL removed.');
+                    Http::redirect(Http::safeNext((string)($_POST['next'] ?? ''), $back));
+                    return;
+                case '/admin/settings/server/reveal-key':
+                    if (!$this->requireSudo($back)) {
+                        return;
+                    }
+                    Http::stash('app_key_show', base64_encode(Config::appKey()));
+                    $this->store->audit('settings.app_key_revealed', $user);
+                    Http::redirect($back . '#app-key');
+                    return;
+                case '/admin/settings/server/delete-key-file':
+                    if (!$this->requireSudo($back)) {
+                        return;
+                    }
+                    $st = Config::appKeyStatus();
+                    if ($st['source'] !== 'env+file' || !$st['matches']) {
+                        Http::flash('data/app.key can only be removed once PYP_APP_KEY holds the same key.', 'err');
+                    } elseif (!@unlink(Config::appKeyFile())) {
+                        Http::flash('data/app.key could not be deleted. Remove it on the server.', 'err');
+                    } else {
+                        $this->store->audit('settings.app_key_file_removed', $user);
+                        Http::flash('data/app.key removed. The app key now only exists in PYP_APP_KEY - keep a backup of it.');
+                    }
+                    Http::redirect($back . '#app-key');
+                    return;
+                default:
+                    View::render('error', $v + ['title' => 'Not found', 'message' => 'This page does not exist.'], 404);
+                    return;
+            }
+        } elseif ($path !== $back) {
+            Http::redirect($back);
+            return;
+        }
+        $shown = Http::stash('app_key_show');
+        Http::stash('app_key_show', null);   // shown exactly once
+        View::render('server', $v + [
+            'title' => 'Server', 'nav' => 'server', 'error' => $error,
+            'baseUrl' => Config::baseUrl(), 'baseUrlFromEnv' => Config::baseUrlFromEnv(),
+            'suggestedBaseUrl' => self::suggestedBaseUrl(), 'appKey' => Config::appKeyStatus(),
+            'appKeyFile' => Config::appKeyFile(), 'revealedKey' => is_string($shown) ? $shown : null,
+        ], $error ? 422 : 200);
     }
 
     private function saveLicense(?array $license, array $v, array $user): void
