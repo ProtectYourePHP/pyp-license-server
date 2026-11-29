@@ -40,7 +40,7 @@ final class LicenseException extends \RuntimeException
 
 final class Loader
 {
-    const VERSION = '1.6.2';
+    const VERSION = '1.6.3';
     const MAGIC = 'PYP1';
     const MAX_TTL = 604800;
     const MAX_RESPONSE = 65536;
@@ -214,7 +214,12 @@ final class Loader
                 }
             }
             // text form: the file ends with base64, the container starts after the last __halt_compiler();
-            if (!preg_match('~^[A-Za-z0-9+/=]{4}$~', $t) || fseek($fh, 0) !== 0) {
+            // Editors and FTP clients often add a line break at the end - trailing white space is fine.
+            if (fseek($fh, max(0, $size - 64)) !== 0) {
+                return null;
+            }
+            $end = rtrim((string)stream_get_contents($fh));
+            if (!preg_match('~[A-Za-z0-9+/=]{4}$~', $end) || fseek($fh, 0) !== 0) {
                 return null;
             }
             $data = (string)stream_get_contents($fh);
