@@ -1,42 +1,49 @@
-<?php use PypServer\View; ?>
-<div class="page-head">
-  <div>
-    <h1>Dashboard</h1>
-    <p class="sub">Your licenses and installations at a glance.</p>
-  </div>
-  <div class="actions"><a class="btn primary" href="/admin/licenses/new"><?= View::icon('plus', 16) ?>New license</a></div>
+<?php use PypServer\View; $security = $security ?? []; ?>
+<div class="PageHead">
+  <h1>Dashboard</h1>
+  <div class="PageHead-actions"><a class="btn btn-primary" href="/admin/licenses/new"><?= View::icon('plus', 16) ?>New license</a></div>
 </div>
 
-<div class="stats">
-  <div class="stat"><div class="label"><?= View::icon('key', 15) ?>Active licenses</div><div class="value"><?= (int)$stats['active'] ?></div><div class="note"><?= (int)$stats['activated'] ?> activated on an installation</div></div>
-  <div class="stat"><div class="label"><?= View::icon('calendar', 15) ?>Expiring soon</div><div class="value"><?= (int)$stats['expiring'] ?></div><div class="note">within 30 days</div></div>
-  <div class="stat"><div class="label"><?= View::icon('activity', 15) ?>Checks today</div><div class="value"><?= (int)$stats['checks24'] ?></div><div class="note">last 24 hours</div></div>
-  <div class="stat"><div class="label"><?= View::icon('shield', 15) ?>Denied</div><div class="value"><?= (int)$stats['denied24'] ?></div><div class="note">last 24 hours</div></div>
+<div class="Box stats">
+  <div><div class="stat-label"><?= View::icon('key', 14) ?>Active licenses</div><div class="stat-value"><?= (int)$stats['active'] ?></div><div class="stat-note"><?= (int)$stats['activated'] ?> activated</div></div>
+  <div><div class="stat-label"><?= View::icon('calendar', 14) ?>Expiring soon</div><div class="stat-value"><?= (int)$stats['expiring'] ?></div><div class="stat-note">within 30 days</div></div>
+  <div><div class="stat-label"><?= View::icon('activity', 14) ?>Checks</div><div class="stat-value"><?= (int)$stats['checks24'] ?></div><div class="stat-note">last 24 hours</div></div>
+  <div><div class="stat-label"><?= View::icon('shield', 14) ?>Denied</div><div class="stat-value"><?= (int)$stats['denied24'] ?></div><div class="stat-note">last 24 hours</div></div>
 </div>
 
-<?php if (!$projects): ?>
-  <div class="card"><div class="empty"><?= View::icon('box', 28) ?><b>Create your first project</b>A project holds the keys for one product. Encode it, then hand out licenses.<br><br><a class="btn primary" href="/admin/projects"><?= View::icon('plus', 16) ?>New project</a></div></div>
+<?php if ($security): ?>
+<div class="Box mb-3">
+  <div class="Box-header"><h2 class="Box-title">Security checklist</h2></div>
+  <?php foreach ($security as $s): ?>
+    <div class="Box-row <?= !empty($s['ok']) ? 'good' : 'attn' ?>">
+      <?= View::icon(!empty($s['ok']) ? 'check' : 'alert', 16) ?>
+      <div class="text"><b><?= $e($s['label']) ?></b><?php if (!empty($s['hint'])): ?><span><?= $e($s['hint']) ?></span><?php endif; ?></div>
+    </div>
+  <?php endforeach; ?>
+</div>
 <?php endif; ?>
 
-<div class="grid cols-main">
-  <div class="card">
-    <div class="card-head"><h2>Recent activity</h2><a class="btn sm ghost" href="/admin/checks">View all</a></div>
+<?php if (!$projects): ?>
+  <div class="flash flash-info"><?= View::icon('info') ?><div>No projects yet. A project holds the keys for one product. <a href="/admin/projects">Create your first project</a>.</div></div>
+<?php endif; ?>
+
+<div class="cols">
+  <div class="Box">
+    <div class="Box-header"><h2 class="Box-title">Recent activity</h2><a class="btn btn-sm btn-invisible" href="/admin/checks">View all</a></div>
     <?php $compact = true; include __DIR__ . '/_checks_table.php'; ?>
   </div>
-  <div class="card">
-    <div class="card-head"><h2>Coming up</h2></div>
+  <div class="Box">
+    <div class="Box-header"><h2 class="Box-title">Coming up</h2></div>
     <?php if (!$upcoming): ?>
-      <div class="empty"><?= View::icon('calendar', 24) ?>Nothing ends in the next 30 days.</div>
+      <div class="Box-empty">Nothing ends in the next 30 days.</div>
     <?php else: ?>
-      <ul class="list">
       <?php foreach ($upcoming as $l):
           $events = [];
           foreach (['expires_at' => 'License', 'support_until' => 'Support', 'updates_until' => 'Updates'] as $k => $label) {
               if (View::period($l[$k]) === 'soon') { $events[] = $label . ' ' . View::date($l[$k]); }
           } ?>
-        <li><a class="row-link" href="/admin/licenses/<?= $e($l['id']) ?>"><span class="cell-title"><?= $e($l['customer'] ?: $l['id']) ?></span><span class="cell-sub"><?= $e(implode(' · ', $events)) ?></span></a></li>
+        <div class="Box-row"><a class="cell-link text" href="/admin/licenses/<?= $e($l['id']) ?>"><span class="cell-title"><?= $e($l['customer'] ?: $l['id']) ?></span><span class="cell-sub"><?= $e(implode(' · ', $events)) ?></span></a></div>
       <?php endforeach; ?>
-      </ul>
     <?php endif; ?>
   </div>
 </div>

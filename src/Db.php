@@ -74,6 +74,29 @@ final class Db
             'ALTER TABLE licenses ADD COLUMN locked_path TEXT',
             'ALTER TABLE checks ADD COLUMN path TEXT',
         ],
+        // security: two-factor authentication, session revocation, audit log, license keys
+        // encrypted at rest (license_key now holds a keyed hash for lookups, see migrateKeys())
+        3 => [
+            'ALTER TABLE users ADD COLUMN totp_secret_enc TEXT',
+            'ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0',
+            "ALTER TABLE users ADD COLUMN recovery_codes TEXT NOT NULL DEFAULT '[]'",
+            'ALTER TABLE users ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0',
+            'ALTER TABLE licenses ADD COLUMN key_enc TEXT',
+            "ALTER TABLE licenses ADD COLUMN key_prefix TEXT NOT NULL DEFAULT ''",
+            "CREATE TABLE audit (
+                id INTEGER PRIMARY KEY,
+                at TEXT NOT NULL,
+                user_id INTEGER,
+                user_email TEXT,
+                action TEXT NOT NULL,
+                target TEXT,
+                ip TEXT NOT NULL DEFAULT '',
+                detail TEXT
+            )",
+            'CREATE INDEX audit_at ON audit(at)',
+            'CREATE INDEX audit_action ON audit(action)',
+            [self::class, 'migrateKeys'],
+        ],
     ];
 
     public static function pdo(): \PDO
@@ -86,6 +109,8 @@ final class Db
             $pdo->exec('PRAGMA journal_mode = WAL');
             $pdo->exec('PRAGMA busy_timeout = 5000');
             $pdo->exec('PRAGMA foreign_keys = ON');
+            // deleted and overwritten data (old license keys, secrets) is zeroed, not left in free pages
+            $pdo->exec('PRAGMA secure_delete = ON');
             @chmod(Config::dbPath(), 0600);
             self::$pdo = $pdo;
             self::migrate($pdo);
@@ -106,7 +131,7 @@ final class Db
                     continue;
                 }
                 foreach ($statements as $sql) {
-                    $pdo->exec($sql);
+                    is_array($sql) ? $sql($pdo) : $pdo->exec($sql);
                 }
                 $pdo->exec('PRAGMA user_version = ' . (int)$v);
             }
@@ -114,6 +139,17 @@ final class Db
         } catch (\Throwable $e) {
             $pdo->exec('ROLLBACK');
             throw $e;
+        }
+    }
+
+    /** Move plaintext license keys to key_enc (encrypted) + license_key (keyed hash). */
+    private static function migrateKeys(\PDO $pdo): void
+    {
+        $rows = $pdo->query("SELECT id, license_key FROM licenses WHERE key_enc IS NULL")->fetchAll();
+        $upd = $pdo->prepare('UPDATE licenses SET license_key = ?, key_enc = ?, key_prefix = ? WHERE id = ?');
+        foreach ($rows as $r) {
+            $key = (string)$r['license_key'];
+            $upd->execute([Store::keyHash($key), Crypto::seal($key), Store::keyPrefix($key), $r['id']]);
         }
     }
 }

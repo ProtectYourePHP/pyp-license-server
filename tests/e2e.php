@@ -10,6 +10,7 @@ declare(strict_types=1);
  */
 
 require dirname(__DIR__) . '/lib/pyp-loader.php';
+require dirname(__DIR__) . '/src/Totp.php';
 
 use Pyp\Loader;
 
@@ -35,7 +36,7 @@ $server = proc_open(
     [0 => ['pipe', 'r'], 1 => ['file', $log, 'w'], 2 => ['file', $log, 'a']],
     $pipes,
     null,
-    ['PYP_DATA_DIR' => "$tmp/data", 'PYP_ADMIN_EMAIL' => 'admin@example.com', 'PYP_ADMIN_PASSWORD' => 'correct horse battery', 'PYP_RATE_LIMIT' => '0'] + getenv()
+    ['PYP_DATA_DIR' => "$tmp/data", 'PYP_ADMIN_EMAIL' => 'admin@example.com', 'PYP_ADMIN_PASSWORD' => 'correct horse battery', 'PYP_RATE_LIMIT' => '0', 'PYP_TRUST_PROXY' => '1'] + getenv()
 );
 register_shutdown_function(static function () use ($server) {
     $pid = proc_get_status($server)['pid'];
@@ -86,12 +87,22 @@ function csrf(string $html): string
 
 echo "admin ui\n";
 $r = http('GET', '/admin');
+$firstCookie = $r['headers']['set-cookie'] ?? '';
 check('anonymous visitors are sent to the login', $r['code'] === 303 && ($r['headers']['location'] ?? '') === '/admin/login', json_encode($r['headers']));
 $r = http('GET', '/admin/login');
 check('login page has security headers', isset($r['headers']['content-security-policy']) && ($r['headers']['x-frame-options'] ?? '') === 'DENY');
+check('CSP allows no inline styles or scripts', strpos($r['headers']['content-security-policy'] ?? '', 'unsafe-inline') === false
+    && !preg_match('/<style|<script>|style="|onclick=/i', $r['body']), $r['headers']['content-security-policy'] ?? '');
+check('admin cookie is SameSite=Strict and HttpOnly', (bool)preg_match('/samesite=strict/i', $firstCookie)
+    && stripos($firstCookie, 'httponly') !== false, $firstCookie);
+$a = http('GET', '/assets/app.css', null, [], false);
+check('stylesheet is served from /assets', $a['code'] === 200 && strpos($a['body'], '{') !== false);
 $token = csrf($r['body']);
-$r = http('POST', '/admin/login', ['_csrf' => $token, 'email' => 'admin@example.com', 'password' => 'wrong password!!']);
+$r = http('POST', '/admin/login', ['_csrf' => $token, 'email' => 'admin@example.com', 'password' => 'wrong password!!'],
+    ['X-Forwarded-For: 6.6.6.6, 203.0.113.7']);
 check('wrong password refused', $r['code'] === 401);
+$r = http('POST', '/admin/login', ['_csrf' => $token, 'email' => 'admin@example.com', 'password' => 'correct horse battery'], ['Origin: https://evil.example']);
+check('POST from a foreign origin refused', $r['code'] === 419);
 $r = http('POST', '/admin/login', ['email' => 'admin@example.com', 'password' => 'correct horse battery']);
 check('POST without csrf token refused', $r['code'] === 419);
 $r = http('POST', '/admin/login', ['_csrf' => $token, 'email' => 'admin@example.com', 'password' => 'correct horse battery']);
@@ -107,9 +118,7 @@ preg_match('#/admin/projects/(prj_[0-9a-f]{12})$#', $r['headers']['location'] ??
 $projectId = $m[1] ?? '';
 check('project created', $projectId !== '', json_encode($r['headers']));
 
-$r = http('POST', "/admin/projects/$projectId/download", ['_csrf' => $token, 'password' => 'nope']);
-check('project file needs the password', strpos($r['body'], 'secret') === false && $r['code'] === 303);
-$r = http('POST', "/admin/projects/$projectId/download", ['_csrf' => $token, 'password' => 'correct horse battery']);
+$r = http('POST', "/admin/projects/$projectId/download", ['_csrf' => $token]);
 $project = json_decode($r['body'], true);
 check('project file downloads (encoder format)', is_array($project) && ($project['project'] ?? '') === $projectId && strlen((string)base64_decode($project['secret'] ?? '')) === 32, substr($r['body'], 0, 200));
 file_put_contents("$tmp/pyp.project.json", $r['body']);
@@ -124,7 +133,7 @@ function createLicense(array $fields): array
         return ['', '', $r];
     }
     $page = http('GET', '/admin/licenses/' . $m[1]);
-    preg_match('/class="keybox">([A-Z0-9-]+)</', $page['body'], $k);
+    preg_match('/class="keybox"><code>([A-Z0-9-]+)</', $page['body'], $k);
     return [$m[1], $k[1] ?? '', $page];
 }
 
@@ -135,6 +144,10 @@ $r = http('POST', '/admin/licenses', ['_csrf' => $token, 'project' => $projectId
 check('invalid input rejected with message', $r['code'] === 422 && strpos($r['body'], 'Invalid IP') !== false);
 $r = http('GET', '/admin/licenses?q=GmbH&status=active');
 check('license search finds the license', strpos($r['body'], $licId) !== false);
+$r = http('GET', '/admin/licenses?q=' . rawurlencode($key));
+check('license search finds a full key', strpos($r['body'], $licId) !== false);
+$db = (string)file_get_contents("$tmp/data/pyp.sqlite") . (string)@file_get_contents("$tmp/data/pyp.sqlite-wal");
+check('license keys are encrypted at rest', $key !== '' && strpos($db, $key) === false && strpos($db, substr($key, 4)) === false);
 
 echo "license api\n";
 $r = http('GET', '/api/v1/license', null, [], false);
@@ -180,7 +193,7 @@ http('POST', "/admin/licenses/$licId/restore", ['_csrf' => $token]);
 check('restored -> ok again', ($resp['status'] ?? '') === 'ok');
 
 $r = http('GET', '/admin/checks');
-check('activity log lists the checks', substr_count($r['body'], '<span class="pill green"><span class="dot"></span>Ok') >= 2
+check('activity log lists the checks', substr_count($r['body'], 'Label--green">Ok</span>') >= 2
     && strpos($r['body'], 'Revoked</span>') !== false, substr($r['body'], 0, 0));
 
 echo "activation lock, paths, periods, type\n";
@@ -248,13 +261,100 @@ check('relative paths are rejected', $r['code'] === 422 && strpos($r['body'], 'I
 
 $r = http('GET', '/admin/licenses?type=premium');
 check('licenses can be filtered by type', strpos($r['body'], 'Lock GmbH') !== false && strpos($r['body'], 'Path AG') === false);
-foreach (['/admin', '/admin/licenses', '/admin/licenses/new', "/admin/licenses/$lockId", '/admin/projects', "/admin/projects/$projectId", '/admin/checks', '/admin/account'] as $page) {
+foreach (['/admin', '/admin/licenses', '/admin/licenses/new', "/admin/licenses/$lockId", '/admin/projects', "/admin/projects/$projectId", '/admin/checks', '/admin/audit', '/admin/account', '/admin/account/security'] as $page) {
     $r = http('GET', $page);
-    if ($r['code'] !== 200 || strpos($r['body'], 'class="side"') === false) {
-        check("page $page renders with the sidebar", false, $r['code'] . ' ' . substr(strip_tags($r['body']), 0, 300));
+    if ($r['code'] !== 200 || strpos($r['body'], 'class="AppHeader"') === false || preg_match('/<style|style="|<script>/', $r['body'])) {
+        check("page $page renders with the app header (no inline styles)", false, $r['code'] . ' ' . substr(strip_tags($r['body']), 0, 300));
     }
 }
-check('all admin pages render with the sidebar', true);
+check('all admin pages render with the app header, no inline styles', true);
+
+echo "security\n";
+$r = http('GET', '/admin/audit');
+check('audit log records failed sign-ins with the proxy-reported client IP (not the forged one)',
+    strpos($r['body'], 'login.failed') !== false && strpos($r['body'], '203.0.113.7') !== false && strpos($r['body'], '6.6.6.6') === false);
+check('audit log records license and project actions', strpos($r['body'], 'license.revoke') !== false && strpos($r['body'], 'project.download') !== false);
+$r = http('POST', '/admin/confirm', ['_csrf' => $token, 'password' => 'wrong', 'next' => '/admin']);
+check('sudo confirmation refuses a wrong password', $r['code'] === 401);
+$r = http('POST', '/admin/confirm', ['_csrf' => $token, 'password' => 'correct horse battery', 'next' => '//evil.example/x']);
+check('sudo confirmation does not redirect off-site', $r['code'] === 303 && ($r['headers']['location'] ?? '') === '/admin', json_encode($r['headers']));
+
+// two-factor authentication
+http('POST', '/admin/account/2fa/start', ['_csrf' => $token]);
+$r = http('GET', '/admin/account/security');
+preg_match('/data-copy="([A-Z2-7]{32})"/', $r['body'], $m);
+$secret = $m[1] ?? '';
+check('2FA setup shows a secret and an otpauth link', $secret !== '' && strpos($r['body'], 'otpauth://totp/') !== false);
+$r = http('POST', '/admin/account/2fa/enable', ['_csrf' => $token, 'code' => '000000']);
+check('2FA is not enabled with a wrong code', $r['code'] === 422);
+$code = $secret !== '' ? \PypServer\Totp::code($secret, intdiv(time(), 30)) : '';
+$r = http('POST', '/admin/account/2fa/enable', ['_csrf' => $token, 'code' => $code]);
+$r = http('GET', '/admin/account/security');
+preg_match_all('/<span>([a-z2-7]{4}-[a-z2-7]{4}-[a-z2-7]{2})<\/span>/', $r['body'], $m);
+$recovery = $m[1] ?? [];
+check('2FA enabled, ten recovery codes shown once', count($recovery) === 10, substr(strip_tags($r['body']), 0, 400));
+$r = http('GET', '/admin/account/security');
+check('recovery codes are not shown again', strpos($r['body'], $recovery[0] ?? 'none') === false);
+http('POST', '/admin/logout', ['_csrf' => $token]);
+$r = http('GET', '/admin/login');
+$token = csrf($r['body']);
+$r = http('POST', '/admin/login', ['_csrf' => $token, 'email' => 'admin@example.com', 'password' => 'correct horse battery']);
+check('password alone leads to the second factor', $r['code'] === 303 && ($r['headers']['location'] ?? '') === '/admin/login/2fa');
+$r = http('GET', '/admin');
+check('no admin access before the second factor', $r['code'] === 303 && ($r['headers']['location'] ?? '') === '/admin/login/2fa');
+$r = http('GET', '/admin/login/2fa');
+$token = csrf($r['body']);
+$r = http('POST', '/admin/login/2fa', ['_csrf' => $token, 'code' => $code]);
+check('a used authenticator code cannot be replayed', $r['code'] === 401);
+$r = http('POST', '/admin/login/2fa', ['_csrf' => $token, 'code' => strtoupper($recovery[0] ?? '')]);
+check('recovery code signs in', $r['code'] === 303 && ($r['headers']['location'] ?? '') === '/admin', $r['code'] . ' ' . substr(strip_tags($r['body']), 0, 200));
+$saved = $jar;
+http('POST', '/admin/logout', ['_csrf' => csrf(http('GET', '/admin/account')['body'])]);
+$r = http('GET', '/admin/login');
+$token = csrf($r['body']);
+http('POST', '/admin/login', ['_csrf' => $token, 'email' => 'admin@example.com', 'password' => 'correct horse battery']);
+$token = csrf(http('GET', '/admin/login/2fa')['body']);
+$r = http('POST', '/admin/login/2fa', ['_csrf' => $token, 'code' => $recovery[0] ?? '']);
+check('a recovery code works only once', $r['code'] === 401);
+$r = http('POST', '/admin/login/2fa', ['_csrf' => $token, 'code' => $recovery[1] ?? '']);
+check('second recovery code signs in', $r['code'] === 303);
+$second = $jar;
+
+// changing the password ends the other sessions
+$jar = $second;
+$token = csrf(http('GET', '/admin/account')['body']);
+$r = http('POST', '/admin/account', ['_csrf' => $token, 'current' => 'correct horse battery', 'password' => 'a new long passphrase', 'password2' => 'a new long passphrase']);
+check('password changed', $r['code'] === 303);
+$r = http('GET', '/admin');
+check('the session that changed the password stays signed in', $r['code'] === 200);
+$second = $jar;   // the session id was renewed
+$jar = $saved;
+$r = http('GET', '/admin');
+check('other sessions are signed out after a password change', $r['code'] === 303 && ($r['headers']['location'] ?? '') === '/admin/login');
+$jar = $second;
+$token = csrf(http('GET', '/admin/account')['body']);
+
+echo "migration\n";
+$mig = "$tmp/migrate.php";
+file_put_contents($mig, '<?php
+require ' . var_export("$root/src/bootstrap.php", true) . ';
+use PypServer\Db; use PypServer\Store; use PypServer\Config;
+$pdo = new PDO("sqlite:" . Config::dbPath());
+foreach ([1, 2] as $v) { foreach ((new ReflectionClassConstant(Db::class, "MIGRATIONS"))->getValue()[$v] as $sql) { $pdo->exec($sql); } }
+$pdo->exec("PRAGMA user_version = 2");
+$pdo->exec("INSERT INTO projects VALUES (\'prj_old\', \'Old\', \'x\', \'x\', \'x\', \'2024-01-01T00:00:00Z\')");
+$pdo->exec("INSERT INTO licenses (id, license_key, project_id, created_at, updated_at) VALUES (\'lic_000000000001\', \'PYP-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE\', \'prj_old\', \'2024-01-01\', \'2024-01-01\')");
+$pdo = null;
+$store = new Store(Db::pdo());
+$l = $store->licenseByKey("pyp-aaaaa-bbbbb-ccccc-ddddd-eeeee");
+echo json_encode([$l["id"] ?? null, $store->license("lic_000000000001")["license_key"] ?? null]);
+');
+putenv("PYP_DATA_DIR=$tmp/migdata");
+$out = shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($mig) . ' 2>&1');
+putenv('PYP_DATA_DIR');
+$res = json_decode((string)$out, true);
+$res[] = strpos((string)@file_get_contents("$tmp/migdata/pyp.sqlite") . (string)@file_get_contents("$tmp/migdata/pyp.sqlite-wal"), 'BBBBB-CCCCC') === false;
+check('existing plaintext license keys are migrated (encrypted, still found)', $res === ['lic_000000000001', 'PYP-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE', true], (string)$out);
 
 // ---------------------------------------------------------------- real encoder interop
 $main = getenv('PYP_MAIN') ?: dirname($root) . '/ProtectYourePHP';

@@ -12,7 +12,10 @@ RUN set -eux; \
       echo '    AllowOverride None'; \
       echo '    Require all granted'; \
       echo '    FallbackResource /index.php'; \
+      echo '    Options -Indexes'; \
       echo '  </Directory>'; \
+      echo '  Header always set X-Content-Type-Options nosniff'; \
+      echo '  Header always set Referrer-Policy same-origin'; \
       echo '</VirtualHost>'; \
     } > /etc/apache2/sites-available/000-default.conf; \
     { \
@@ -20,6 +23,7 @@ RUN set -eux; \
       echo 'display_errors = Off'; \
       echo 'log_errors = On'; \
       echo 'session.cookie_httponly = 1'; \
+      echo 'session.use_strict_mode = 1'; \
     } > /usr/local/etc/php/conf.d/pyp.ini
 
 COPY --chown=root:root . /var/www/app

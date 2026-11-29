@@ -21,13 +21,31 @@ or with Docker.
 
 ## Security
 
-* Project secrets and signing keys are encrypted at rest with an app key (`data/app.key` or `PYP_APP_KEY`).
-* Admin UI: session cookies `HttpOnly` + `SameSite`, CSRF tokens on every form, CSP,
-  `X-Frame-Options: DENY`, login rate limit, passwords hashed with `password_hash()`.
+* **Secrets encrypted at rest** - project secrets, signing keys, TOTP secrets and license keys are
+  encrypted with the app key (`data/app.key` or, better, `PYP_APP_KEY`). License keys are looked up
+  by a keyed hash, so a copy of the database alone reveals no usable key. Deleted data is zeroed
+  (`secure_delete`).
+* **Two-factor authentication** (TOTP, any authenticator app) with ten one-time recovery codes;
+  used codes cannot be replayed. `PYP_REQUIRE_2FA=1` makes it mandatory.
+* **Sudo mode** - downloading a project file, deleting a license and changing 2FA require a
+  password confirmation within the last 15 minutes.
+* **Sessions** - `HttpOnly`, `SameSite=Strict`, `__Host-` prefix on HTTPS, idle timeout
+  (`PYP_SESSION_IDLE`) and 12 h absolute lifetime. Changing the password signs out all other
+  sessions; "Sign out other sessions" does the same on demand.
+* **Brute force** - sign-in, 2FA and password confirmation are limited per client address and per
+  account; unknown users cost the same time as known ones. Passwords hashed with Argon2id.
+* **Audit log** - sign-ins (also failed ones), 2FA changes, project downloads and every license
+  change with user and client IP, kept 365 days.
+* **Browser hardening** - strict CSP without `unsafe-inline` (no inline CSS/JS), CSRF tokens plus
+  an `Origin` check, `X-Frame-Options: DENY`, `Permissions-Policy`, HSTS on HTTPS.
+* **Proxies** - with `PYP_TRUST_PROXY=N` the client address is taken from the N-th
+  `X-Forwarded-For` entry from the right, so clients cannot forge it to dodge rate limits.
 * The web setup requires a one-time token from `data/setup-token.txt`, so nobody can claim a
   freshly deployed instance. Alternatively create the admin with `PYP_ADMIN_EMAIL` /
   `PYP_ADMIN_PASSWORD` or `bin/pyp-server user:create`.
 * Only `public/` is the document root; `data/` is never served.
+
+The dashboard shows a security checklist for the running instance.
 
 ## Quick start
 
@@ -67,8 +85,18 @@ Upload the repository, point the document root to `public/` and make `data/` wri
 | `PYP_APP_KEY` | `data/app.key` | base64, 32 bytes; encrypts project secrets - back it up with the database |
 | `PYP_APP_NAME` | `PYP License Server` | shown in the UI |
 | `PYP_RATE_LIMIT` | `120` | license API requests per IP and minute (`0` = off) |
-| `PYP_TRUST_PROXY` | `0` | use `X-Forwarded-For` / `X-Forwarded-Proto` |
+| `PYP_TRUST_PROXY` | `0` | number of reverse proxies in front (`1` = one); enables `X-Forwarded-For` / `-Proto` |
+| `PYP_BASE_URL` | from request | public URL, e.g. `https://licenses.example.com` |
+| `PYP_SESSION_IDLE` | `3600` | admin sign-out after this many idle seconds |
+| `PYP_REQUIRE_2FA` | `0` | `1` = every admin must set up two-factor authentication |
 | `PYP_ADMIN_EMAIL`, `PYP_ADMIN_PASSWORD` | | create the first admin automatically |
+
+## Maintenance CLI
+
+```bash
+php bin/pyp-server user:password admin@example.com   # new password, ends all sessions
+php bin/pyp-server user:2fa-reset admin@example.com  # lost authenticator and recovery codes
+```
 
 ## Tests
 

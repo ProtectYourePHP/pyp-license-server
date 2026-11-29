@@ -6,14 +6,19 @@ use PypServer\View;
 
 $flash = Http::flash();
 $nav = $nav ?? '';
-$sections = [
-    'Overview' => ['dashboard' => ['/admin', 'home', 'Dashboard']],
-    'Licensing' => [
-        'licenses' => ['/admin/licenses', 'key', 'Licenses'],
-        'projects' => ['/admin/projects', 'box', 'Projects'],
-        'checks' => ['/admin/checks', 'activity', 'Activity'],
-    ],
+$tabs = [
+    'dashboard' => ['/admin', 'home', 'Dashboard', null],
+    'licenses' => ['/admin/licenses', 'key', 'Licenses', $navCounts['licenses'] ?? null],
+    'projects' => ['/admin/projects', 'box', 'Projects', $navCounts['projects'] ?? null],
+    'checks' => ['/admin/checks', 'activity', 'Activity', null],
+    'audit' => ['/admin/audit', 'log', 'Audit log', null],
 ];
+$flashIcon = ['ok' => 'check', 'err' => 'alert', 'warn' => 'alert', 'info' => 'info'];
+$flashHtml = '';
+if ($flash) {
+    $ft = in_array($flash['type'], ['ok', 'err', 'warn', 'info'], true) ? $flash['type'] : 'info';
+    $flashHtml = '<div class="flash flash-' . $ft . '" role="status">' . View::icon($flashIcon[$ft]) . '<div>' . $e($flash['text']) . '</div></div>';
+}
 ?><!doctype html>
 <html lang="en">
 <head>
@@ -21,46 +26,45 @@ $sections = [
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <title><?= $e($title ?? '') ?> · <?= $e(Config::appName()) ?></title>
-<?php include __DIR__ . '/_style.php'; ?>
+<link rel="stylesheet" href="<?= $e(View::asset('app.css')) ?>">
+<script src="<?= $e(View::asset('app.js')) ?>" defer></script>
 </head>
 <body>
 <?php if (isset($user)): ?>
-<input type="checkbox" id="nav" class="nav-toggle" aria-label="Toggle navigation">
-<aside class="side" aria-label="Main navigation">
-  <a class="side-brand" href="/admin">
-    <span class="mark">PYP</span>
-    <span><b><?= $e(Config::appName()) ?></b><small>ProtectYourePHP</small></span>
-  </a>
-  <nav class="side-nav">
-    <?php foreach ($sections as $label => $items): ?>
-      <div class="side-label"><?= $e($label) ?></div>
-      <?php foreach ($items as $key => [$href, $icon, $text]): ?>
-        <a href="<?= $href ?>"<?= $nav === $key ? ' aria-current="page"' : '' ?>><?= View::icon($icon) ?><?= $e($text) ?></a>
-      <?php endforeach; ?>
+<header class="AppHeader">
+  <div class="AppHeader-inner">
+    <a class="AppHeader-brand" href="/admin"><?= View::icon('key', 24) ?><span><?= $e(Config::appName()) ?></span></a>
+    <details class="usermenu">
+      <summary><?= View::icon('user', 18) ?><span><?= $e($user['email']) ?></span><?= View::icon('chevron-down', 14) ?></summary>
+      <div class="menu">
+        <div class="menu-head">Signed in as<b><?= $e($user['email']) ?></b></div>
+        <a href="/admin/account">Account</a>
+        <a href="/admin/account/security">Security</a>
+        <hr>
+        <form method="post" action="/admin/logout"><?= $csrf() ?><button type="submit">Sign out</button></form>
+      </div>
+    </details>
+  </div>
+</header>
+<div class="NavBar">
+  <nav class="UnderlineNav" aria-label="Main navigation">
+    <?php foreach ($tabs as $key => [$href, $icon, $text, $count]): ?>
+      <a href="<?= $href ?>"<?= $nav === $key ? ' aria-current="page"' : '' ?>><?= View::icon($icon, 16) ?><?= $e($text) ?><?php if ($count !== null): ?> <span class="Counter"><?= (int)$count ?></span><?php endif; ?></a>
     <?php endforeach; ?>
   </nav>
-  <div class="side-foot">
-    <span class="avatar"><?= $e(strtoupper(substr($user['email'], 0, 1))) ?></span>
-    <span class="who">
-      <a href="/admin/account"<?= $nav === 'account' ? ' aria-current="page"' : '' ?>><?= $e($user['email']) ?></a>
-      <small>Administrator</small>
-    </span>
-    <form method="post" action="/admin/logout"><?= $csrf() ?><button class="icon-btn" type="submit" title="Sign out" aria-label="Sign out"><?= View::icon('logout') ?></button></form>
-  </div>
-</aside>
-<label for="nav" class="scrim" aria-hidden="true"></label>
-<div class="main">
-  <header class="mobilebar">
-    <label for="nav" class="icon-btn" aria-label="Open navigation"><?= View::icon('menu', 20) ?></label>
-    <span class="mark">PYP</span> License Server
-  </header>
-  <main class="content">
-    <?php if ($flash): ?><div class="flash <?= $e($flash['type']) ?>" role="status"><?= View::icon($flash['type'] === 'err' ? 'alert' : 'check') ?><?= $e($flash['text']) ?></div><?php endif; ?>
-    <?= $content ?>
-  </main>
 </div>
+<?php if (empty($user['totp_enabled']) && $nav !== 'security'): ?>
+<div class="banner"><div><?= View::icon('alert', 16) ?><span>Two-factor authentication is off. Protect this server: <a href="/admin/account/security">Enable 2FA</a></span></div></div>
+<?php endif; ?>
+<main class="container">
+  <?= $flashHtml ?>
+  <?= $content ?>
+</main>
 <?php else: ?>
-<main class="auth"><div class="auth-card"><?= $content ?></div></main>
+<main class="auth"><div class="auth-card">
+  <?= $flashHtml ?>
+  <?= $content ?>
+</div></main>
 <?php endif; ?>
 </body>
 </html>

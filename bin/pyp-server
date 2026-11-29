@@ -13,7 +13,8 @@ PYP License Server - maintenance CLI
 
   pyp-server init                      create database + app key, print the setup token
   pyp-server user:create EMAIL         create an admin (password from env PYP_PASSWORD or prompt)
-  pyp-server user:password EMAIL       set a new password (env PYP_PASSWORD or prompt)
+  pyp-server user:password EMAIL       set a new password (env PYP_PASSWORD or prompt), ends all sessions
+  pyp-server user:2fa-reset EMAIL      turn off two-factor authentication (lost authenticator and codes)
   pyp-server project:create NAME       create a project
   pyp-server project:import FILE       import a pyp.project.json
   pyp-server project:export ID         print the pyp.project.json of a project (contains secrets)
@@ -62,7 +63,15 @@ try {
         case 'user:password':
             $u = $store->userByEmail($args[0] ?? fail('e-mail required')) ?? fail('unknown user');
             $store->setPassword((int)$u['id'], password());
-            out('Password changed.');
+            $store->audit('account.password', $u, null, 'via CLI');
+            out('Password changed. All sessions of this user were signed out.');
+            break;
+        case 'user:2fa-reset':
+            $u = $store->userByEmail($args[0] ?? fail('e-mail required')) ?? fail('unknown user');
+            $store->disableTotp((int)$u['id']);
+            $store->bumpSessionEpoch((int)$u['id']);
+            $store->audit('2fa.disable', $u, null, 'via CLI');
+            out('Two-factor authentication turned off. All sessions of this user were signed out.');
             break;
         case 'project:create':
             out($store->createProject($args[0] ?? fail('name required')));

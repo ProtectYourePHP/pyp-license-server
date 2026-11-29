@@ -6,6 +6,10 @@ namespace PypServer;
 /** Front controller: routing and the admin UI controllers. */
 final class App
 {
+    /** Failed sign-ins allowed per client address / per account in 15 minutes. */
+    private const LOGIN_LIMIT_IP = 10;
+    private const LOGIN_LIMIT_ACCOUNT = 20;
+
     private Store $store;
 
     public function __construct()
@@ -56,13 +60,26 @@ final class App
                 $this->login($method);
                 return;
             }
-            $user = Http::userId() !== null ? $this->store->user(Http::userId()) : null;
-            if (!$user) {
+            if ($path === '/admin/login/2fa') {
+                $this->secondFactor($method);
+                return;
+            }
+            if (Http::userId() === null && Http::pendingUserId() !== null) {
+                Http::redirect('/admin/login/2fa');   // password ok, second factor still missing
+                return;
+            }
+            $row = Http::userId() !== null ? $this->store->user(Http::userId()) : null;
+            if (!$row || Http::sessionEpoch() !== (int)$row['session_epoch']) {
+                // unknown session, deleted user, or signed out everywhere (password change)
+                $wasSignedIn = Http::userId() !== null;
                 Http::logout();
+                if ($wasSignedIn) {
+                    Http::flash('You were signed out. Please sign in again.', 'warn');
+                }
                 Http::redirect('/admin/login');
                 return;
             }
-            $this->admin($method, $path, $user);
+            $this->admin($method, $path, $row);
         } catch (\Throwable $e) {
             error_log('pyp-license-server: ' . $e);
             if (str_starts_with($path, '/api/')) {
@@ -115,7 +132,10 @@ final class App
         $error = null;
         $token = Config::setupToken();
         if ($method === 'POST') {
-            if (!hash_equals($token, trim((string)($_POST['token'] ?? '')))) {
+            $ip = Http::clientIp();
+            if ($this->store->hit('setup:' . $ip, 900) > 10) {
+                $error = 'Too many attempts. Please wait 15 minutes.';
+            } elseif (!hash_equals($token, trim((string)($_POST['token'] ?? '')))) {
                 $error = 'The setup token is wrong. You find it in the file data/setup-token.txt on the server.';
             } elseif ((string)($_POST['password'] ?? '') !== (string)($_POST['password2'] ?? '')) {
                 $error = 'The passwords do not match.';
@@ -123,9 +143,11 @@ final class App
                 try {
                     $id = $this->store->createUser(trim((string)($_POST['email'] ?? '')), (string)($_POST['password'] ?? ''));
                     Config::clearSetupToken();
-                    Http::login($id);
-                    Http::flash('Welcome! Create your first project to get started.');
-                    Http::redirect('/admin/projects');
+                    $u = $this->store->user($id);
+                    Http::login($id, (int)$u['session_epoch']);
+                    $this->store->audit('setup', $u);
+                    Http::flash('Welcome! Secure your account with two-factor authentication, then create your first project.');
+                    Http::redirect('/admin/account/security');
                     return;
                 } catch (\InvalidArgumentException $e) {
                     $error = $e->getMessage();
@@ -135,51 +157,162 @@ final class App
         View::render('setup', ['title' => 'Set up', 'error' => $error, 'email' => (string)($_POST['email'] ?? ''), 'tokenFile' => Config::dataDir() . '/setup-token.txt'], $error ? 422 : 200);
     }
 
+    private function loginThrottled(string $email): bool
+    {
+        return $this->store->hits('login:' . Http::clientIp(), 900) >= self::LOGIN_LIMIT_IP
+            || ($email !== '' && $this->store->hits('login-account:' . strtolower($email), 900) >= self::LOGIN_LIMIT_ACCOUNT);
+    }
+
+    private function loginFailed(string $email, ?array $user, string $action): void
+    {
+        $this->store->hit('login:' . Http::clientIp(), 900);
+        if ($email !== '') {
+            $this->store->hit('login-account:' . strtolower($email), 900);
+        }
+        $this->store->audit($action, $user ?? ['id' => null, 'email' => mb_substr($email, 0, 254)]);
+    }
+
     private function login(string $method): void
     {
+        if (isset($_GET['cancel'])) {
+            Http::logout();
+        }
         if (Http::userId() !== null && $method === 'GET') {
             Http::redirect('/admin');
             return;
         }
         $error = null;
+        $status = 200;
         $email = trim((string)($_POST['email'] ?? ''));
         if ($method === 'POST') {
-            $ip = Http::clientIp();
-            if ($this->store->hit('login:' . $ip, 900) > 10) {
-                $error = 'Too many login attempts. Please wait 15 minutes.';
+            if ($this->loginThrottled($email)) {
+                $error = 'Too many failed sign-ins. Please wait 15 minutes.';
+                $status = 429;
             } else {
-                $user = $this->store->userByEmail($email);
+                $user = $email !== '' && strlen($email) <= 254 ? $this->store->userByEmail($email) : null;
                 $password = (string)($_POST['password'] ?? '');
-                // unknown users cost the same time as known ones (no user enumeration via timing)
-                $hash = $user['password_hash'] ?? password_hash(random_bytes(16), PASSWORD_DEFAULT);
-                if (password_verify($password, $hash) && $user) {
-                    Http::login((int)$user['id']);
-                    $this->store->touchLogin((int)$user['id'], $password, $hash);
+                if (Store::verifyPassword($password, $user['password_hash'] ?? null)) {
+                    $this->store->touchLogin((int)$user['id'], $password, $user['password_hash']);
+                    if (!empty($user['totp_secret_enc'])) {
+                        Http::beginSecondFactor((int)$user['id']);
+                        Http::redirect('/admin/login/2fa');
+                        return;
+                    }
+                    Http::login((int)$user['id'], (int)$user['session_epoch']);
+                    $this->store->audit('login', $user);
                     Http::redirect('/admin');
                     return;
                 }
+                $this->loginFailed($email, $user, 'login.failed');
                 $error = 'E-mail or password is wrong.';
+                $status = 401;
             }
         }
-        View::render('login', ['title' => 'Sign in', 'error' => $error, 'email' => $email], $error ? 401 : 200);
+        View::render('login', ['title' => 'Sign in', 'error' => $error, 'email' => $email], $status);
+    }
+
+    private function secondFactor(string $method): void
+    {
+        $uid = Http::pendingUserId();
+        $user = $uid !== null ? $this->store->user($uid) : null;
+        if (!$user || empty($user['totp_secret_enc'])) {
+            Http::logout();
+            Http::flash('Please sign in again.', 'warn');
+            Http::redirect('/admin/login');
+            return;
+        }
+        $error = null;
+        $status = 200;
+        if ($method === 'POST') {
+            if ($this->loginThrottled($user['email'])) {
+                $error = 'Too many failed attempts. Please wait 15 minutes.';
+                $status = 429;
+            } else {
+                $how = $this->store->verifySecondFactor($user, trim((string)($_POST['code'] ?? '')));
+                if ($how !== null) {
+                    Http::login((int)$user['id'], (int)$user['session_epoch']);
+                    $this->store->audit('login', $user, null, $how === 'recovery' ? 'with a recovery code' : 'with an authenticator code');
+                    if ($how === 'recovery') {
+                        $left = count(json_decode((string)$this->store->user((int)$user['id'])['recovery_codes'], true) ?: []);
+                        Http::flash("You signed in with a recovery code. $left recovery codes are left - generate new ones if you lost your authenticator.", 'warn');
+                    }
+                    Http::redirect('/admin');
+                    return;
+                }
+                $this->loginFailed($user['email'], $user, 'login.2fa_failed');
+                $error = 'The code is wrong or was already used.';
+                $status = 401;
+            }
+        }
+        View::render('login_2fa', ['title' => 'Two-factor authentication', 'error' => $error], $status);
+    }
+
+    /** Sensitive actions need a password confirmation within the last 15 minutes. */
+    private function requireSudo(string $back): bool
+    {
+        if (Http::inSudo()) {
+            return true;
+        }
+        Http::flash('Confirm your password, then repeat the action.', 'info');
+        Http::redirect('/admin/confirm?next=' . rawurlencode($back));
+        return false;
+    }
+
+    private function confirm(string $method, array $user): void
+    {
+        $next = Http::safeNext((string)($_POST['next'] ?? $_GET['next'] ?? ''));
+        $error = null;
+        $status = 200;
+        if ($method === 'POST') {
+            $bucket = 'sudo:' . $user['id'];
+            if ($this->store->hits($bucket, 900) >= 10) {
+                $error = 'Too many failed attempts. Please wait 15 minutes.';
+                $status = 429;
+            } elseif (Store::verifyPassword((string)($_POST['password'] ?? ''), $user['password_hash'])) {
+                Http::confirmSudo();
+                $this->store->audit('sudo', $user);
+                Http::redirect($next);
+                return;
+            } else {
+                $this->store->hit($bucket, 900);
+                $this->store->audit('sudo.failed', $user);
+                $error = 'The password is wrong.';
+                $status = 401;
+            }
+        }
+        View::render('confirm', ['title' => 'Confirm access', 'error' => $error, 'next' => $next, 'email' => $user['email']], $status);
     }
 
     // ================================================================ admin
 
     private function admin(string $method, string $path, array $user): void
     {
-        $v = ['user' => $user];
+        $viewUser = ['id' => (int)$user['id'], 'email' => $user['email'], 'totp_enabled' => !empty($user['totp_secret_enc'])];
+        $v = ['user' => $viewUser, 'navCounts' => $this->store->navCounts()];
         $m = [];
 
         if ($path === '/admin/logout' && $method === 'POST') {
+            $this->store->audit('logout', $user);
             Http::logout();
             Http::redirect('/admin/login');
             return;
         }
+        if ($path === '/admin/confirm') {
+            $this->confirm($method, $user);
+            return;
+        }
+        // PYP_REQUIRE_2FA: nothing but the security settings until the second factor is set up
+        if (Config::require2fa() && !$viewUser['totp_enabled'] && !str_starts_with($path, '/admin/account/')) {
+            Http::flash('Two-factor authentication is required on this server. Set it up to continue.', 'warn');
+            Http::redirect('/admin/account/security');
+            return;
+        }
+
         if ($path === '/admin' && $method === 'GET') {
             View::render('dashboard', $v + [
                 'title' => 'Dashboard', 'nav' => 'dashboard', 'stats' => $this->store->stats(),
                 'checks' => $this->store->checks(8), 'projects' => $this->store->projects(), 'upcoming' => $this->store->upcoming(),
+                'security' => $this->securityChecklist($viewUser),
             ]);
             return;
         }
@@ -187,8 +320,9 @@ final class App
         // ---- projects
         if ($path === '/admin/projects') {
             if ($method === 'POST') {
-                $this->tryAction(function () {
+                $this->tryAction(function () use ($user) {
                     $id = $this->store->createProject((string)($_POST['name'] ?? ''));
+                    $this->store->audit('project.create', $user, $id);
                     Http::flash('Project created. Download the project file for the encoder below.');
                     return '/admin/projects/' . rawurlencode($id);
                 }, '/admin/projects');
@@ -198,12 +332,13 @@ final class App
             return;
         }
         if ($path === '/admin/projects/import' && $method === 'POST') {
-            $this->tryAction(function () {
+            $this->tryAction(function () use ($user) {
                 $json = (string)($_POST['json'] ?? '');
                 if (isset($_FILES['file']) && is_uploaded_file((string)$_FILES['file']['tmp_name']) && (int)$_FILES['file']['size'] < 16384) {
                     $json = (string)file_get_contents((string)$_FILES['file']['tmp_name']);
                 }
                 $id = $this->store->importProject($json);
+                $this->store->audit('project.import', $user, $id);
                 Http::flash('Project imported.');
                 return '/admin/projects/' . rawurlencode($id);
             }, '/admin/projects');
@@ -217,20 +352,21 @@ final class App
             }
             $url = '/admin/projects/' . rawurlencode($project['id']);
             if (!empty($m[2]) && $method === 'POST') {
-                if (!password_verify((string)($_POST['password'] ?? ''), $user['password_hash'])) {
-                    Http::flash('Wrong password - the project file was not downloaded.', 'err');
-                    Http::redirect($url);
+                if (!$this->requireSudo($url)) {
                     return;
                 }
+                $this->store->audit('project.download', $user, $project['id'], 'pyp.project.json with secrets');
                 header('Content-Type: application/json');
                 header('Content-Disposition: attachment; filename="pyp.project.json"');
                 header('Cache-Control: no-store');
+                header('X-Content-Type-Options: nosniff');
                 echo json_encode($this->store->projectFile($project['id']), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
                 return;
             }
             if ($method === 'POST') {
-                $this->tryAction(function () use ($project, $url) {
+                $this->tryAction(function () use ($project, $url, $user) {
                     $this->store->renameProject($project['id'], (string)($_POST['name'] ?? ''));
+                    $this->store->audit('project.rename', $user, $project['id']);
                     Http::flash('Project renamed.');
                     return $url;
                 }, $url);
@@ -247,10 +383,10 @@ final class App
         // ---- licenses
         if ($path === '/admin/licenses') {
             if ($method === 'POST') {
-                $this->saveLicense(null, $v);
+                $this->saveLicense(null, $v, $user);
                 return;
             }
-            $f = ['project' => (string)($_GET['project'] ?? ''), 'q' => trim((string)($_GET['q'] ?? '')),
+            $f = ['project' => (string)($_GET['project'] ?? ''), 'q' => mb_substr(trim((string)($_GET['q'] ?? '')), 0, 200),
                 'status' => (string)($_GET['status'] ?? ''), 'type' => (string)($_GET['type'] ?? '')];
             View::render('licenses', $v + ['title' => 'Licenses', 'nav' => 'licenses', 'licenses' => $this->store->licenses($f),
                 'filter' => $f, 'projects' => $this->store->projects(), 'types' => $this->store->types()]);
@@ -277,18 +413,24 @@ final class App
             $url = '/admin/licenses/' . $license['id'];
             if ($method === 'POST' && !empty($m[2])) {
                 if ($m[2] === 'delete') {
+                    if (!$this->requireSudo($url)) {
+                        return;
+                    }
                     $this->store->deleteLicense($license['id']);
+                    $this->store->audit('license.delete', $user, $license['id'], $license['customer'] !== '' ? $license['customer'] : null);
                     Http::flash('License deleted.');
                     Http::redirect('/admin/licenses');
                     return;
                 }
                 if ($m[2] === 'reset-activation') {
                     $this->store->resetLock($license['id']);
+                    $this->store->audit('license.reset_activation', $user, $license['id'], $license['locked_domain']);
                     Http::flash('Activation reset. The next installation that checks this license will be locked to it.');
                     Http::redirect($url);
                     return;
                 }
                 $this->store->setRevoked($license['id'], $m[2] === 'revoke');
+                $this->store->audit('license.' . $m[2], $user, $license['id']);
                 Http::flash($m[2] === 'revoke'
                     ? 'License revoked. Installations stop working when their cached key expires (cache time: ' . $license['ttl'] . ' s).'
                     : 'License restored.');
@@ -296,7 +438,7 @@ final class App
                 return;
             }
             if ($method === 'POST') {
-                $this->saveLicense($license, $v);
+                $this->saveLicense($license, $v, $user);
                 return;
             }
             View::render('license', $v + ['title' => $license['customer'] !== '' ? $license['customer'] : $license['id'], 'nav' => 'licenses',
@@ -305,10 +447,18 @@ final class App
             return;
         }
 
-        // ---- checks log
+        // ---- logs
         if ($path === '/admin/checks' && $method === 'GET') {
             $status = (string)($_GET['status'] ?? '');
             View::render('checks', $v + ['title' => 'Activity', 'nav' => 'checks', 'checks' => $this->store->checks(300, null, $status), 'status' => $status]);
+            return;
+        }
+        if ($path === '/admin/audit' && $method === 'GET') {
+            $action = (string)($_GET['action'] ?? '');
+            $actions = $this->store->auditActions();
+            $action = in_array($action, $actions, true) ? $action : '';
+            View::render('audit', $v + ['title' => 'Audit log', 'nav' => 'audit', 'events' => $this->store->auditEvents(300, $action),
+                'action' => $action, 'actions' => $actions]);
             return;
         }
 
@@ -316,15 +466,21 @@ final class App
         if ($path === '/admin/account') {
             $error = null;
             if ($method === 'POST') {
-                if (!password_verify((string)($_POST['current'] ?? ''), $user['password_hash'])) {
+                $bucket = 'sudo:' . $user['id'];
+                if ($this->store->hits($bucket, 900) >= 10) {
+                    $error = 'Too many failed attempts. Please wait 15 minutes.';
+                } elseif (!Store::verifyPassword((string)($_POST['current'] ?? ''), $user['password_hash'])) {
+                    $this->store->hit($bucket, 900);
+                    $this->store->audit('account.password_failed', $user);
                     $error = 'Your current password is wrong.';
                 } elseif ((string)($_POST['password'] ?? '') !== (string)($_POST['password2'] ?? '')) {
                     $error = 'The new passwords do not match.';
                 } else {
                     try {
-                        $this->store->setPassword((int)$user['id'], (string)$_POST['password']);
-                        Http::login((int)$user['id']);
-                        Http::flash('Password changed.');
+                        $epoch = $this->store->setPassword((int)$user['id'], (string)$_POST['password']);
+                        Http::login((int)$user['id'], $epoch);   // this session stays, all others end
+                        $this->store->audit('account.password', $user);
+                        Http::flash('Password changed. All other sessions were signed out.');
                         Http::redirect('/admin/account');
                         return;
                     } catch (\InvalidArgumentException $e) {
@@ -335,20 +491,136 @@ final class App
             View::render('account', $v + ['title' => 'Account', 'nav' => 'account', 'error' => $error], $error ? 422 : 200);
             return;
         }
+        if ($path === '/admin/account/sessions' && $method === 'POST') {
+            Http::setSessionEpoch($this->store->bumpSessionEpoch((int)$user['id']));
+            $this->store->audit('account.sessions_revoked', $user);
+            Http::flash('All other sessions were signed out.');
+            Http::redirect('/admin/account');
+            return;
+        }
+        if ($path === '/admin/account/security' || str_starts_with($path, '/admin/account/2fa/')) {
+            $this->security($method, $path, $user, $v);
+            return;
+        }
 
         View::render('error', $v + ['title' => 'Not found', 'message' => 'This page does not exist.'], 404);
     }
 
-    private function saveLicense(?array $license, array $v): void
+    private function security(string $method, string $path, array $user, array $v): void
+    {
+        $back = '/admin/account/security';
+        $enabled = !empty($user['totp_secret_enc']);
+        $error = null;
+        if ($method === 'POST') {
+            switch ($path) {
+                case '/admin/account/2fa/start':
+                    if (!$enabled) {
+                        Http::stash('totp_setup', Totp::newSecret());
+                    }
+                    Http::redirect($back);
+                    return;
+                case '/admin/account/2fa/cancel':
+                    Http::stash('totp_setup', null);
+                    Http::redirect($back);
+                    return;
+                case '/admin/account/2fa/enable':
+                    $secret = Http::stash('totp_setup');
+                    if ($enabled || !is_string($secret)) {
+                        Http::redirect($back);
+                        return;
+                    }
+                    $step = Totp::verify($secret, trim((string)($_POST['code'] ?? '')), 0);
+                    if ($step === null) {
+                        $error = 'The code is wrong. Check that the time on your phone is correct and try the next code.';
+                        break;
+                    }
+                    Http::stash('recovery_show', $this->store->enableTotp((int)$user['id'], $secret, $step));
+                    Http::stash('totp_setup', null);
+                    // other sessions were opened without the second factor: end them
+                    Http::setSessionEpoch($this->store->bumpSessionEpoch((int)$user['id']));
+                    $this->store->audit('2fa.enable', $user);
+                    Http::flash('Two-factor authentication is on.');
+                    Http::redirect($back);
+                    return;
+                case '/admin/account/2fa/recovery':
+                    if (!$enabled || !$this->requireSudo($back)) {
+                        if (!$enabled) {
+                            Http::redirect($back);
+                        }
+                        return;
+                    }
+                    Http::stash('recovery_show', $this->store->regenerateRecoveryCodes((int)$user['id']));
+                    $this->store->audit('2fa.recovery_codes', $user);
+                    Http::flash('New recovery codes generated. The old ones no longer work.');
+                    Http::redirect($back);
+                    return;
+                case '/admin/account/2fa/disable':
+                    if (Config::require2fa()) {
+                        Http::flash('Two-factor authentication is required on this server and cannot be disabled.', 'err');
+                        Http::redirect($back);
+                        return;
+                    }
+                    if (!$enabled || !$this->requireSudo($back)) {
+                        if (!$enabled) {
+                            Http::redirect($back);
+                        }
+                        return;
+                    }
+                    $this->store->disableTotp((int)$user['id']);
+                    $this->store->audit('2fa.disable', $user);
+                    Http::flash('Two-factor authentication is off.', 'warn');
+                    Http::redirect($back);
+                    return;
+                default:
+                    View::render('error', $v + ['title' => 'Not found', 'message' => 'This page does not exist.'], 404);
+                    return;
+            }
+        } elseif ($path !== $back) {
+            Http::redirect($back);
+            return;
+        }
+
+        $secret = Http::stash('totp_setup');
+        $setup = !$enabled && is_string($secret)
+            ? ['secret' => $secret, 'uri' => Totp::uri($secret, $user['email'], Config::appName())] : null;
+        $codes = Http::stash('recovery_show');
+        Http::stash('recovery_show', null);   // shown exactly once
+        View::render('security', $v + [
+            'title' => 'Security', 'nav' => 'security', 'totpEnabled' => $enabled, 'setup' => $setup,
+            'recoveryCodes' => is_array($codes) ? $codes : null,
+            'recoveryLeft' => count(json_decode((string)$user['recovery_codes'], true) ?: []), 'error' => $error,
+        ], $error ? 422 : 200);
+    }
+
+    /** @return list<array{ok: bool, label: string, hint: string}> */
+    private function securityChecklist(array $viewUser): array
+    {
+        return [
+            ['ok' => Http::isHttps(), 'label' => 'Admin and API are served over HTTPS',
+                'hint' => 'Put a TLS reverse proxy in front of the server (set PYP_TRUST_PROXY=1) or enable HTTPS in your hosting.'],
+            ['ok' => $viewUser['totp_enabled'], 'label' => 'Two-factor authentication is enabled for your account',
+                'hint' => 'Set it up under Account > Security. PYP_REQUIRE_2FA=1 makes it mandatory for all admins.'],
+            ['ok' => Config::appKeyFromEnv(), 'label' => 'App key is kept outside the data directory',
+                'hint' => 'Set PYP_APP_KEY so a copy of the data directory alone does not reveal project secrets and license keys.'],
+            ['ok' => Config::baseUrl() !== null, 'label' => 'Public base URL is configured',
+                'hint' => 'Set PYP_BASE_URL (e.g. https://licenses.example.com) so links never depend on the Host header.'],
+            ['ok' => Config::rateLimit() > 0, 'label' => 'License API rate limit is on',
+                'hint' => 'PYP_RATE_LIMIT=0 disables it - only do that for tests.'],
+        ];
+    }
+
+    private function saveLicense(?array $license, array $v, array $user): void
     {
         try {
             $data = Store::licenseInput($_POST);
             if ($license === null) {
                 $id = $this->store->createLicense((string)($_POST['project'] ?? ''), $data);
+                $this->store->audit('license.create', $user, $id, $data['customer'] !== '' ? $data['customer'] : null);
                 Http::flash('License created. Send the key to your customer.');
             } else {
                 $id = $license['id'];
                 $this->store->updateLicense($id, $data);
+                $this->store->audit('license.update', $user, $id);
                 Http::flash('License saved. Running installations pick up changes when their cached key expires.');
             }
             Http::redirect('/admin/licenses/' . $id);

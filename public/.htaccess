@@ -1,3 +1,4 @@
+Options -Indexes
 # Apache: route everything through index.php
 <IfModule mod_rewrite.c>
   RewriteEngine On
@@ -6,4 +7,7 @@
 </IfModule>
 <IfModule !mod_rewrite.c>
   FallbackResource /index.php
+</IfModule>
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options nosniff
 </IfModule>

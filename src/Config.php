@@ -10,7 +10,11 @@ namespace PypServer;
  *   PYP_APP_NAME        name shown in the admin UI                    default "PYP License Server"
  *   PYP_RATE_LIMIT      license API requests per IP and minute        default 120
  *   PYP_ADMIN_EMAIL / PYP_ADMIN_PASSWORD   create the first admin automatically
- *   PYP_TRUST_PROXY     "1" to use X-Forwarded-For / X-Forwarded-Proto
+ *   PYP_TRUST_PROXY     number of reverse proxies in front of the server ("1" = one proxy);
+ *                       enables X-Forwarded-For / X-Forwarded-Proto        default 0
+ *   PYP_BASE_URL        public URL, e.g. https://licenses.example.com      default from the request
+ *   PYP_SESSION_IDLE    admin sign-out after this many idle seconds        default 3600
+ *   PYP_REQUIRE_2FA     "1" = admins must set up two-factor authentication  default 0
  */
 final class Config
 {
@@ -41,9 +45,45 @@ final class Config
         return $v === false ? 120 : max(0, (int)$v);
     }
 
+    /** How many proxies append to X-Forwarded-For (0 = do not trust forwarded headers). */
+    public static function proxyHops(): int
+    {
+        return max(0, min(10, (int)getenv('PYP_TRUST_PROXY')));
+    }
+
     public static function trustProxy(): bool
     {
-        return getenv('PYP_TRUST_PROXY') === '1';
+        return self::proxyHops() > 0;
+    }
+
+    /** Configured public base URL without trailing slash, or null. */
+    public static function baseUrl(): ?string
+    {
+        $v = rtrim((string)getenv('PYP_BASE_URL'), '/');
+        return preg_match('#^https?://[A-Za-z0-9.\-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?$#', $v) ? $v : null;
+    }
+
+    public static function sessionIdle(): int
+    {
+        $v = getenv('PYP_SESSION_IDLE');
+        return $v === false || $v === '' ? 3600 : max(300, min(86400, (int)$v));
+    }
+
+    public static function require2fa(): bool
+    {
+        return getenv('PYP_REQUIRE_2FA') === '1';
+    }
+
+    public static function appKeyFromEnv(): bool
+    {
+        return (bool)getenv('PYP_APP_KEY');
+    }
+
+    /** Sub-key for keyed hashes (license key index, recovery codes), derived from the app key. */
+    public static function indexKey(): string
+    {
+        static $k = null;
+        return $k ??= sodium_crypto_kdf_derive_from_key(32, 1, 'pypindex', self::appKey());
     }
 
     /** 32 byte key that encrypts project secrets at rest. */

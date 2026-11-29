@@ -60,17 +60,38 @@ final class View
             'globe' => '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>',
             'folder' => '<path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6Z"/>',
             'tag' => '<path d="M3 12V4h8l10 10-8 8L3 12Z"/><circle cx="7.5" cy="8.5" r="1.5"/>',
+            'copy' => '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',
+            'x' => '<path d="M6 6l12 12M18 6 6 18"/>',
+            'info' => '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/>',
+            'chevron-down' => '<path d="m6 9 6 6 6-6"/>',
+            'history' => '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
+            'log' => '<path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h3"/>',
+            'gear' => '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
         ];
         return '<svg class="i" width="' . $size . '" height="' . $size . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
             . ($paths[$name] ?? '') . '</svg>';
     }
 
-    /** Status pill. */
+    /** Primer-style outlined label. $tone: green|amber|red|gray|blue */
+    public static function label(string $text, string $tone = 'gray', string $extra = ''): string
+    {
+        return '<span class="Label Label--' . self::e($tone) . ($extra !== '' ? ' ' . self::e($extra) : '') . '">' . self::e($text) . '</span>';
+    }
+
+    /** Status label (kept under the old name for templates). */
     public static function pill(string $state, ?string $label = null): string
     {
         $tone = ['active' => 'green', 'ok' => 'green', 'expired' => 'amber', 'not_authorized' => 'amber', 'soon' => 'amber',
             'revoked' => 'red', 'invalid' => 'red', 'unknown_project' => 'red', 'bad_request' => 'red', 'ended' => 'gray'][$state] ?? 'gray';
-        return '<span class="pill ' . $tone . '"><span class="dot"></span>' . self::e($label ?? ucfirst(str_replace('_', ' ', $state))) . '</span>';
+        return self::label($label ?? ucfirst(str_replace('_', ' ', $state)), $tone);
+    }
+
+    /** Cache-busted URL for a file in public/assets. */
+    public static function asset(string $path): string
+    {
+        $file = dirname(__DIR__) . '/public/assets/' . $path;
+        $v = is_file($file) ? (int)filemtime($file) : 0;
+        return '/assets/' . $path . '?v=' . $v;
     }
 
     /** "31 Mar 2027" for an ISO date, or $empty. */

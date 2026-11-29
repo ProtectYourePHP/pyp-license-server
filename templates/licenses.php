@@ -1,11 +1,11 @@
 <?php use PypServer\View; ?>
-<div class="page-head">
-  <div><h1>Licenses</h1><p class="sub">Create, restrict, extend and revoke licenses.</p></div>
-  <div class="actions"><a class="btn primary" href="/admin/licenses/new"><?= View::icon('plus', 16) ?>New license</a></div>
+<div class="PageHead">
+  <h1>Licenses</h1>
+  <div class="PageHead-actions"><a class="btn btn-primary" href="/admin/licenses/new"><?= View::icon('plus', 16) ?>New license</a></div>
 </div>
-<div class="card">
+<div class="Box">
   <form class="toolbar" method="get" action="/admin/licenses" role="search">
-    <div class="search"><?= View::icon('search', 16) ?><input type="search" name="q" value="<?= $e($filter['q']) ?>" placeholder="Search customer, e-mail, key, domain, note" aria-label="Search"></div>
+    <input type="search" name="q" value="<?= $e($filter['q']) ?>" placeholder="Search customer, e-mail, key, domain, note  ( / )" aria-label="Search">
     <select name="status" aria-label="Status">
       <?php foreach (['' => 'All statuses', 'active' => 'Active', 'expired' => 'Expired', 'revoked' => 'Revoked'] as $k => $label): ?>
         <option value="<?= $k ?>"<?= $filter['status'] === $k ? ' selected' : '' ?>><?= $label ?></option>

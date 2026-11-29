@@ -40,36 +40,150 @@ final class Store
 
     public function createUser(string $email, string $password): int
     {
-        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $email = trim($email);
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 254) {
             throw new \InvalidArgumentException('Please enter a valid e-mail address.');
         }
-        self::assertPassword($password);
+        self::assertPassword($password, $email);
+        if ($this->userByEmail($email)) {
+            throw new \InvalidArgumentException('An administrator with this e-mail address already exists.');
+        }
         $this->db->prepare('INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)')
-            ->execute([$email, password_hash($password, PASSWORD_DEFAULT), self::now()]);
+            ->execute([$email, self::hashPassword($password), self::now()]);
         return (int)$this->db->lastInsertId();
     }
 
-    public function setPassword(int $id, string $password): void
+    /** Sets a new password and signs out all sessions of the user; returns the new session epoch. */
+    public function setPassword(int $id, string $password): int
     {
-        self::assertPassword($password);
-        $this->db->prepare('UPDATE users SET password_hash = ? WHERE id = ?')
-            ->execute([password_hash($password, PASSWORD_DEFAULT), $id]);
+        $u = $this->user($id);
+        self::assertPassword($password, (string)($u['email'] ?? ''));
+        $this->db->prepare('UPDATE users SET password_hash = ?, session_epoch = session_epoch + 1 WHERE id = ?')
+            ->execute([self::hashPassword($password), $id]);
+        return (int)$this->user($id)['session_epoch'];
+    }
+
+    /** Invalidates every session of the user; returns the new epoch. */
+    public function bumpSessionEpoch(int $id): int
+    {
+        $this->db->prepare('UPDATE users SET session_epoch = session_epoch + 1 WHERE id = ?')->execute([$id]);
+        return (int)$this->user($id)['session_epoch'];
     }
 
     public function touchLogin(int $id, string $password, string $hash): void
     {
         $this->db->prepare('UPDATE users SET last_login_at = ? WHERE id = ?')->execute([self::now(), $id]);
-        if (password_needs_rehash($hash, PASSWORD_DEFAULT)) {
+        if (password_needs_rehash($hash, self::passwordAlgo())) {
             $this->db->prepare('UPDATE users SET password_hash = ? WHERE id = ?')
-                ->execute([password_hash($password, PASSWORD_DEFAULT), $id]);
+                ->execute([self::hashPassword($password), $id]);
         }
     }
 
-    private static function assertPassword(string $p): void
+    /** Argon2id where available (memory-hard), bcrypt otherwise. */
+    public static function passwordAlgo(): string|int|null
     {
-        if (strlen($p) < 12) {
+        return defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_DEFAULT;
+    }
+
+    public static function hashPassword(string $password): string
+    {
+        return password_hash($password, self::passwordAlgo());
+    }
+
+    /**
+     * Verify a password; for unknown users ($hash null) a dummy hash of the same algorithm is checked,
+     * so a wrong e-mail address costs the same time as a wrong password (no user enumeration).
+     */
+    public static function verifyPassword(string $password, ?string $hash): bool
+    {
+        if (strlen($password) > 1024) {
+            return false;
+        }
+        $dummy = defined('PASSWORD_ARGON2ID')
+            ? '$argon2id$v=19$m=65536,t=4,p=1$S3VDT2ROakoyL0pPWkQ5TA$Gh4wprafmmrRgWiRL0an6WpJwfHdbjSqfubSMNFoA1A'
+            : '$2y$12$sSpzV4hHufJjI9Uwho/j0eVCe6wb2LaSb/tiI/A2n0w4Ql.Q/zDLG';
+        $ok = password_verify($password, $hash ?? $dummy);
+        return $ok && $hash !== null;
+    }
+
+    private static function assertPassword(string $p, string $email = ''): void
+    {
+        if (mb_strlen($p) < 12) {
             throw new \InvalidArgumentException('The password must have at least 12 characters.');
         }
+        if (strlen($p) > 1024) {
+            throw new \InvalidArgumentException('The password is too long (max. 1024 bytes).');
+        }
+        $lower = strtolower($p);
+        $local = strtolower((string)strstr($email, '@', true));
+        if (count(array_unique(str_split($lower))) < 5 || (strlen($local) >= 4 && str_contains($lower, $local))
+            || in_array($lower, ['password1234', 'passwort1234', '123456789012', 'qwertzuiopasdf', 'qwertyuiopasdf', 'administrator'], true)) {
+            throw new \InvalidArgumentException('This password is too easy to guess. Use a longer passphrase.');
+        }
+    }
+
+    // ---------------------------------------------------------------- two-factor authentication
+
+    public function totpSecret(array $user): ?string
+    {
+        return !empty($user['totp_secret_enc']) ? Crypto::open($user['totp_secret_enc']) : null;
+    }
+
+    /** @return string[] the plaintext recovery codes (shown once) */
+    public function enableTotp(int $id, string $secret, int $step): array
+    {
+        $codes = Totp::recoveryCodes();
+        $this->db->prepare('UPDATE users SET totp_secret_enc = ?, totp_last_step = ?, recovery_codes = ? WHERE id = ?')
+            ->execute([Crypto::seal($secret), $step, json_encode(array_map([self::class, 'recoveryHash'], $codes)), $id]);
+        return $codes;
+    }
+
+    public function disableTotp(int $id): void
+    {
+        $this->db->prepare("UPDATE users SET totp_secret_enc = NULL, totp_last_step = 0, recovery_codes = '[]' WHERE id = ?")->execute([$id]);
+    }
+
+    /** @return string[] */
+    public function regenerateRecoveryCodes(int $id): array
+    {
+        $codes = Totp::recoveryCodes();
+        $this->db->prepare('UPDATE users SET recovery_codes = ? WHERE id = ?')
+            ->execute([json_encode(array_map([self::class, 'recoveryHash'], $codes)), $id]);
+        return $codes;
+    }
+
+    /**
+     * Check a TOTP code or a recovery code. A used TOTP step and a used recovery code can never be
+     * used again (conditional updates, safe against concurrent requests).
+     *
+     * @return string|null 'totp' | 'recovery' or null if wrong
+     */
+    public function verifySecondFactor(array $user, string $code): ?string
+    {
+        $secret = $this->totpSecret($user);
+        if ($secret === null || strlen($code) > 64) {
+            return null;
+        }
+        $step = Totp::verify($secret, $code, (int)$user['totp_last_step']);
+        if ($step !== null) {
+            $s = $this->db->prepare('UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?');
+            $s->execute([$step, $user['id'], $step]);
+            return $s->rowCount() === 1 ? 'totp' : null;
+        }
+        $hash = self::recoveryHash($code);
+        $stored = json_decode((string)$user['recovery_codes'], true) ?: [];
+        $left = array_values(array_filter($stored, static fn($h) => !hash_equals((string)$h, $hash)));
+        if (count($left) === count($stored)) {
+            return null;
+        }
+        $s = $this->db->prepare('UPDATE users SET recovery_codes = ? WHERE id = ? AND recovery_codes = ?');
+        $s->execute([json_encode($left), $user['id'], $user['recovery_codes']]);
+        return $s->rowCount() === 1 ? 'recovery' : null;
+    }
+
+    public static function recoveryHash(string $code): string
+    {
+        return bin2hex(sodium_crypto_generichash('recovery:' . Totp::normalizeRecovery($code), Config::indexKey()));
     }
 
     // ---------------------------------------------------------------- projects
@@ -171,9 +285,12 @@ final class Store
             $args[] = $f['project'];
         }
         if (!empty($f['q'])) {
-            $where[] = '(l.customer LIKE ? OR l.email LIKE ? OR l.license_key LIKE ? OR l.id LIKE ? OR l.note LIKE ? OR l.domains LIKE ?)';
-            $q = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], (string)$f['q']) . '%';
-            array_push($args, $q, $q, $q, $q, $q, $q);
+            // keys are stored encrypted: a full key is found by its hash, the start of a key by its prefix
+            $where[] = '(l.customer LIKE ? OR l.email LIKE ? OR l.key_prefix LIKE ? OR l.id LIKE ? OR l.note LIKE ? OR l.domains LIKE ? OR l.license_key = ?)';
+            $esc = static fn(string $v): string => str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $v);
+            $q = '%' . $esc((string)$f['q']) . '%';
+            $prefix = $esc(strtoupper(substr(trim((string)$f['q']), 0, 9))) . '%';
+            array_push($args, $q, $q, $prefix, $q, $q, $q, self::keyHash((string)$f['q']));
         }
         if (($f['type'] ?? '') !== '') {
             $where[] = 'l.type = ?';
@@ -209,7 +326,7 @@ final class Store
     public function licenseByKey(string $key): ?array
     {
         $s = $this->db->prepare('SELECT * FROM licenses WHERE license_key = ?');
-        $s->execute([$key]);
+        $s->execute([self::keyHash($key)]);
         $r = $s->fetch();
         return $r ? $this->decodeLicense($r) : null;
     }
@@ -222,6 +339,8 @@ final class Store
 
     private function decodeLicense(array $r): array
     {
+        $r['license_key'] = isset($r['key_enc']) ? Crypto::open((string)$r['key_enc']) : (string)$r['license_key'];
+        unset($r['key_enc']);
         foreach (['domains', 'ips', 'macs', 'paths', 'lock_fields', 'locked_ips', 'locked_macs'] as $k) {
             $r[$k] = json_decode((string)($r[$k] ?? '[]'), true) ?: [];
         }
@@ -332,8 +451,9 @@ final class Store
         $now = self::now();
         $cols = implode(', ', self::LICENSE_COLUMNS);
         $marks = implode(', ', array_fill(0, count(self::LICENSE_COLUMNS), '?'));
-        $this->db->prepare("INSERT INTO licenses (id, license_key, project_id, $cols, created_at, updated_at) VALUES (?, ?, ?, $marks, ?, ?)")
-            ->execute(array_merge([$id, self::generateKey(), $projectId], self::licenseValues($d), [$now, $now]));
+        $key = self::generateKey();
+        $this->db->prepare("INSERT INTO licenses (id, license_key, key_enc, key_prefix, project_id, $cols, created_at, updated_at) VALUES (?, ?, ?, ?, ?, $marks, ?, ?)")
+            ->execute(array_merge([$id, self::keyHash($key), Crypto::seal($key), self::keyPrefix($key), $projectId], self::licenseValues($d), [$now, $now]));
         return $id;
     }
 
@@ -377,6 +497,18 @@ final class Store
     public function touchLicense(string $id, string $domain): void
     {
         $this->db->prepare('UPDATE licenses SET last_seen_at = ?, last_domain = ? WHERE id = ?')->execute([self::now(), $domain, $id]);
+    }
+
+    /** Keyed hash of a normalized license key: the lookup index (the key itself is stored encrypted). */
+    public static function keyHash(string $key): string
+    {
+        return bin2hex(sodium_crypto_generichash('license:' . Loader::normalizeKey($key), Config::indexKey()));
+    }
+
+    /** "PYP-K7WQ3" - enough to recognise a key in lists and search, too short to use it. */
+    public static function keyPrefix(string $key): string
+    {
+        return substr(Loader::normalizeKey($key), 0, 9);
     }
 
     /** 125 bit random key: PYP-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX (Crockford base32). */
@@ -459,6 +591,46 @@ final class Store
             'checks24' => $one('SELECT COUNT(*) FROM checks WHERE at >= ?', [$since]),
             'denied24' => $one("SELECT COUNT(*) FROM checks WHERE at >= ? AND status <> 'ok'", [$since]),
         ];
+    }
+
+    // ---------------------------------------------------------------- audit log
+
+    public function audit(string $action, ?array $user, ?string $target = null, ?string $detail = null): void
+    {
+        $this->db->prepare('INSERT INTO audit (at, user_id, user_email, action, target, ip, detail) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            ->execute([self::now(), $user['id'] ?? null, isset($user['email']) ? mb_substr((string)$user['email'], 0, 254) : null,
+                $action, $target, Http::clientIp(), $detail !== null ? mb_substr($detail, 0, 500) : null]);
+        if (random_int(1, 200) === 1) {
+            $this->db->prepare('DELETE FROM audit WHERE at < ?')->execute([gmdate('Y-m-d\TH:i:s\Z', time() - 365 * 86400)]);
+        }
+    }
+
+    public function auditEvents(int $limit = 300, string $action = ''): array
+    {
+        $s = $this->db->prepare('SELECT * FROM audit' . ($action !== '' ? ' WHERE action = ?' : '') . ' ORDER BY id DESC LIMIT ' . max(1, min(1000, $limit)));
+        $s->execute($action !== '' ? [$action] : []);
+        return $s->fetchAll();
+    }
+
+    public function auditActions(): array
+    {
+        return $this->db->query('SELECT DISTINCT action FROM audit ORDER BY action')->fetchAll(\PDO::FETCH_COLUMN);
+    }
+
+    public function navCounts(): array
+    {
+        return [
+            'licenses' => (int)$this->db->query('SELECT COUNT(*) FROM licenses')->fetchColumn(),
+            'projects' => (int)$this->db->query('SELECT COUNT(*) FROM projects')->fetchColumn(),
+        ];
+    }
+
+    /** Hits in the current window, without counting this call. */
+    public function hits(string $bucket, int $window): int
+    {
+        $s = $this->db->prepare('SELECT n FROM rate WHERE bucket = ? AND win = ?');
+        $s->execute([$bucket, intdiv(time(), $window)]);
+        return (int)$s->fetchColumn();
     }
 
     /** Fixed window counter; returns the number of hits in the current window. */
