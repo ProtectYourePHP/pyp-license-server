@@ -7,7 +7,7 @@ use Pyp\Loader;
 
 /**
  * The license endpoint (protocol v1, see
- * https://github.com/ProtectYourePHP/ProtectYourePHP/blob/main/docs/license-protocol.md).
+ * https://github.com/ProtectYourePHP/pyp-encoder/blob/main/docs/license-protocol.md).
  */
 final class Api
 {

@@ -5,7 +5,7 @@ declare(strict_types=1);
  * End-to-end test of the license server:  php tests/e2e.php
  *
  * Starts the server on a temporary data directory and drives the admin UI and the license API
- * over HTTP. With PYP_MAIN=/path/to/ProtectYourePHP (or ../ProtectYourePHP next to this
+ * over HTTP. With PYP_MAIN=/path/to/pyp-encoder (or ../pyp-encoder next to this
  * repository) it also encodes a sample app with the real encoder and runs it against this server.
  */
 
@@ -391,7 +391,7 @@ $res[] = strpos((string)@file_get_contents("$tmp/migdata/pyp.sqlite") . (string)
 check('existing plaintext license keys are migrated (encrypted, still found)', $res === ['lic_000000000001', 'PYP-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE', true], (string)$out);
 
 // ---------------------------------------------------------------- real encoder interop
-$main = getenv('PYP_MAIN') ?: dirname($root) . '/ProtectYourePHP';
+$main = getenv('PYP_MAIN') ?: dirname($root) . '/pyp-encoder';
 if (is_file("$main/bin/pyp")) {
     echo "interop with the PYP encoder + loader ($main)\n";
     mkdir("$tmp/app");
@@ -411,7 +411,7 @@ if (is_file("$main/bin/pyp")) {
     [$o, $e, $c] = $run(["$tmp/dist/index.php"], $env);
     check('revoking in the UI stops the encoded app (ttl 0)', $c !== 0 && strpos($e, 'not licensed') !== false, "$o\n$e");
 } else {
-    echo "interop skipped (set PYP_MAIN to the ProtectYourePHP repository)\n";
+    echo "interop skipped (set PYP_MAIN to the pyp-encoder repository)\n";
 }
 
 $logText = (string)file_get_contents($log);

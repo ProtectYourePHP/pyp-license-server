@@ -2,7 +2,7 @@
 
 Demo license server for **PYP (ProtectYourePHP)**: manage projects and licenses in a web UI and
 answer the license checks of encoded applications
-([protocol v1](https://github.com/ProtectYourePHP/ProtectYourePHP/blob/main/docs/license-protocol.md)).
+([protocol v1](https://github.com/ProtectYourePHP/pyp-encoder/blob/main/docs/license-protocol.md)).
 
 Plain PHP 8.1+ and SQLite, no framework, no Composer dependencies. Runs on any PHP web hosting
 or with Docker.
@@ -103,7 +103,7 @@ php bin/pyp-server user:2fa-reset admin@example.com  # lost authenticator and re
 
 ```bash
 php tests/e2e.php                                 # admin UI + API
-PYP_MAIN=../ProtectYourePHP php tests/e2e.php     # plus a real encode/run round trip
+PYP_MAIN=../pyp-encoder php tests/e2e.php     # plus a real encode/run round trip
 ```
 
 ## License
